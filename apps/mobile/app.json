@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "RARIRO OPS",
+    "slug": "rariro-ops",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "rariroops",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.rariro.ops"
+    },
+    "android": {
+      "package": "com.rariro.ops"
+    },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

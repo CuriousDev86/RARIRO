@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0c1117;
+  --panel: #151c24;
+  --line: #243041;
+  --text: #e8eef4;
+  --muted: #8b9aab;
+  --accent: #c44b3c;
+  --ok: #3d9a6a;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+}

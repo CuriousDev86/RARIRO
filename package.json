@@ -1,0 +1,18 @@
+{
+  "name": "rariro-ops",
+  "private": true,
+  "version": "0.1.0",
+  "description": "RARIRO OPS — field invoicing for security transit operations",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm run test -w @rariro/domain",
+    "web": "npm run dev -w @rariro/web",
+    "mobile": "npm run start -w @rariro/mobile"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
