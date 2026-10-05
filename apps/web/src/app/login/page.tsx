@@ -15,13 +15,27 @@ export default function LoginPage() {
     setPending(true);
     setError(null);
     const supabase = createClient();
-    const { error: signError } = await supabase.auth.signInWithPassword({ email, password });
-    setPending(false);
-    if (signError) {
-      setError(signError.message);
+    const { error: signError, data } = await supabase.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    if (signError || !data.user) {
+      setPending(false);
+      setError(signError?.message ?? "Could not sign in.");
       return;
     }
-    window.location.href = "/invoices";
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("account_role")
+      .eq("id", data.user.id)
+      .single();
+    if (profile?.account_role !== "admin") {
+      await supabase.auth.signOut();
+      setPending(false);
+      setError("Admin web is for administrators. Field users log in on the mobile app.");
+      return;
+    }
+    window.location.href = "/trips";
   }
 
   return (

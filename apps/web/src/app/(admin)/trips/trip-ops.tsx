@@ -1,0 +1,310 @@
+"use client";
+
+import { assignSeat, closeTrip, createTrip, deleteUnusedTrip, discardIncompleteTrip, type TripListItem } from "@/app/actions/trips";
+import type { PersonRow } from "@/app/actions/people";
+import { useRouter } from "next/navigation";
+import { useMemo, useState } from "react";
+
+function personById(people: PersonRow[], id: string) {
+  return people.find((p) => p.id === id);
+}
+
+function DriverDetails({ person }: { person: PersonRow | undefined }) {
+  if (!person) return null;
+  const vehicle = [person.personal_vehicle_label, person.personal_vehicle_registration].filter(Boolean).join(" · ");
+  return (
+    <p className="mt-2 text-sm text-[#8b9aab]">
+      {person.full_name}
+      {person.phone ? ` · ${person.phone}` : ""}
+      {vehicle ? ` · ${vehicle}` : " · no personal car on profile yet"}
+      {person.email ? ` · ${person.email}` : ""}
+    </p>
+  );
+}
+
+export function TripOps({
+  trips,
+  fieldUsers,
+}: {
+  trips: TripListItem[];
+  fieldUsers: PersonRow[];
+}) {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [carCount, setCarCount] = useState<1 | 2>(1);
+  const [pending, setPending] = useState(false);
+  const [rearDriverId, setRearDriverId] = useState("");
+  const [leadDriverId, setLeadDriverId] = useState("");
+
+  const fieldOptions = useMemo(
+    () => fieldUsers.filter((p) => p.account_role === "field"),
+    [fieldUsers],
+  );
+
+  async function onCreate(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    setPending(true);
+    setError(null);
+    const fd = new FormData(form);
+    const result = await createTrip({
+      reference: String(fd.get("reference") ?? ""),
+      leg: Number(fd.get("leg") ?? 1),
+      jobDate: String(fd.get("jobDate") ?? ""),
+      route: String(fd.get("route") ?? ""),
+      carCount,
+      rearDriverId: String(fd.get("rearDriverId") ?? ""),
+      rearPassengerId: String(fd.get("rearPassengerId") ?? ""),
+      leadDriverId: carCount === 2 ? String(fd.get("leadDriverId") ?? "") : undefined,
+      leadPassengerId: carCount === 2 ? String(fd.get("leadPassengerId") ?? "") : undefined,
+    });
+    setPending(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    form.reset();
+    setCarCount(1);
+    setRearDriverId("");
+    setLeadDriverId("");
+    router.refresh();
+  }
+
+  async function onAssign(e: React.FormEvent<HTMLFormElement>, tripId: string) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    const result = await assignSeat({
+      tripId,
+      carId: String(fd.get("carId") ?? ""),
+      userId: String(fd.get("userId") ?? ""),
+      tripRole: fd.get("tripRole") === "passenger" ? "passenger" : "driver",
+    });
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    form.reset();
+    router.refresh();
+  }
+
+  return (
+    <div className="mt-6 space-y-8">
+      <form onSubmit={onCreate} className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
+        <h2 className="md:col-span-2 font-medium">New trip</h2>
+        <label className="text-sm md:col-span-2">
+          Trip reference (same value can be used on later legs)
+          <input name="reference" required placeholder="A22040 // INTL-408" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+        </label>
+        <label className="text-sm">
+          Leg
+          <input name="leg" type="number" min={1} defaultValue={1} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+        </label>
+        <label className="text-sm">
+          Date
+          <input name="jobDate" type="date" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+        </label>
+        <label className="text-sm md:col-span-2">
+          Route
+          <input name="route" placeholder="Folkestone to Hounslow" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+        </label>
+        <label className="text-sm md:col-span-2">
+          Cars
+          <select
+            className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+            value={carCount}
+            onChange={(e) => setCarCount(Number(e.target.value) === 2 ? 2 : 1)}
+          >
+            <option value={1}>One car (Rear)</option>
+            <option value={2}>Two cars (Lead + Rear)</option>
+          </select>
+        </label>
+
+        {carCount === 2 ? (
+          <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
+            <p className="md:col-span-2 font-medium">Lead car — pick who is driving this vehicle</p>
+            <label className="text-sm">
+              Lead driver
+              <select
+                name="leadDriverId"
+                required={carCount === 2}
+                value={leadDriverId}
+                onChange={(e) => setLeadDriverId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+              >
+                <option value="">Select driver…</option>
+                {fieldOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name}
+                  </option>
+                ))}
+              </select>
+              <DriverDetails person={personById(fieldOptions, leadDriverId)} />
+            </label>
+            <label className="text-sm">
+              Lead passenger
+              <select name="leadPassengerId" required={carCount === 2} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
+                <option value="">Select passenger…</option>
+                {fieldOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : null}
+
+        <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
+          <p className="md:col-span-2 font-medium">Rear car — pick who is driving this vehicle</p>
+          <label className="text-sm">
+            Rear driver
+            <select
+              name="rearDriverId"
+              required
+              value={rearDriverId}
+              onChange={(e) => setRearDriverId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+            >
+              <option value="">Select driver…</option>
+              {fieldOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </select>
+            <DriverDetails person={personById(fieldOptions, rearDriverId)} />
+          </label>
+          <label className="text-sm">
+            Rear passenger
+            <select name="rearPassengerId" required className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
+              <option value="">Select passenger…</option>
+              {fieldOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {fieldOptions.length === 0 ? (
+          <p className="md:col-span-2 text-sm text-[#c44b3c]">
+            Create field users under People first. They should add their personal car on Profile so the registration
+            shows here.
+          </p>
+        ) : null}
+        {error ? <p className="md:col-span-2 text-sm text-[#c44b3c]">{error}</p> : null}
+        <button type="submit" disabled={pending} className="md:col-span-2 rounded-lg bg-[#c44b3c] py-2.5 font-medium text-white disabled:opacity-60">
+          {pending ? "Saving…" : "Create trip"}
+        </button>
+      </form>
+
+      {trips.map((trip) => (
+        <article key={trip.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#c44b3c]">Leg {trip.leg}</p>
+              <h2 className="text-lg font-medium">{trip.reference}</h2>
+              <p className="text-sm text-[#8b9aab]">
+                {trip.route ?? "No route"} · {trip.job_date ?? "No date"} · {trip.status}
+              </p>
+            </div>
+            {trip.status !== "closed" &&
+            trip.assignments.length > 0 &&
+            trip.assignments.every((a) => a.status === "accepted") ? (
+              <button
+                type="button"
+                className="text-sm text-[#8b9aab] underline"
+                onClick={async () => {
+                  const result = await closeTrip(trip.id);
+                  if (!result.ok) setError(result.error);
+                  else router.refresh();
+                }}
+              >
+                Close trip
+              </button>
+            ) : null}
+            {trip.status !== "closed" &&
+            trip.assignments.length > 0 &&
+            !trip.assignments.every((a) => a.status === "accepted") ? (
+              <button
+                type="button"
+                className="text-sm text-[#c44b3c] underline"
+                onClick={async () => {
+                  const result = await discardIncompleteTrip(trip.id);
+                  if (!result.ok) setError(result.error);
+                  else router.refresh();
+                }}
+              >
+                Discard incomplete trip
+              </button>
+            ) : null}
+            {trip.assignments.length === 0 ? (
+              <button
+                type="button"
+                className="text-sm text-[#c44b3c] underline"
+                onClick={async () => {
+                  const result = await deleteUnusedTrip(trip.id);
+                  if (!result.ok) setError(result.error);
+                  else router.refresh();
+                }}
+              >
+                Delete unused trip
+              </button>
+            ) : null}
+          </div>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {trip.cars
+              .slice()
+              .sort((a, b) => (a.position === "lead" ? -1 : 1))
+              .map((car) => {
+                const seats = trip.assignments.filter((a) => a.car_id === car.id);
+                const driver = seats.find((s) => s.trip_role === "driver");
+                const driverPerson = driver ? personById(fieldOptions, driver.user_id) : undefined;
+                return (
+                  <div key={car.id} className="rounded-lg border border-[#243041] p-3">
+                    <p className="font-medium capitalize">{car.position} car</p>
+                    <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "—"}</p>
+                    <DriverDetails person={driverPerson} />
+                    <ul className="mt-2 text-sm">
+                      {seats.map((s) => (
+                        <li key={s.id}>
+                          {s.trip_role}: {s.full_name} ({s.status.replace("_", " ")})
+                        </li>
+                      ))}
+                    </ul>
+                    {trip.status !== "closed" && seats.length < 2 ? (
+                      <form className="mt-3 flex flex-col gap-2" onSubmit={(e) => onAssign(e, trip.id)}>
+                        <input type="hidden" name="carId" value={car.id} />
+                        <p className="text-sm text-[#8b9aab]">This car is missing a {seats.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}.</p>
+                        <select name="userId" required className="rounded border border-[#243041] bg-[#0c1117] px-2 py-1 text-sm">
+                          <option value="">Select person…</option>
+                          {fieldOptions.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.full_name}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          name="tripRole"
+                          defaultValue={seats.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}
+                          className="rounded border border-[#243041] bg-[#0c1117] px-2 py-1 text-sm"
+                        >
+                          <option value="driver">Driver</option>
+                          <option value="passenger">Passenger</option>
+                        </select>
+                        <button type="submit" className="rounded bg-[#243041] py-1 text-sm">
+                          Fill empty seat
+                        </button>
+                      </form>
+                    ) : null}
+                  </div>
+                );
+              })}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
