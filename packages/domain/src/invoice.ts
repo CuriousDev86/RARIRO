@@ -1,4 +1,18 @@
-import { FieldRole, UserRole } from "./roles";
+/**
+ * RARIRO OPS — transit report / invoice
+ *
+ * Each accepted assignment files their own invoice against the trip.
+ * The Word-style pack is a "transit report"; review/pay status is the invoice.
+ *
+ * Owner is always listed first. Lead/rear car titles come from the trip
+ * (one-car trips only show Rear). Hours = first event time → last event time.
+ *
+ * Mileage photos: required for drivers in a later slice (requireMileagePhotos).
+ * Follow-on: hourly rate / payment block, Google Sheets, camera capture.
+ */
+
+import { CarPosition } from "./trip";
+import { FieldRole, TripRole } from "./roles";
 
 export const InvoiceOrigin = {
   Staff: "staff",
@@ -33,12 +47,6 @@ export const StaffWorkingStatuses: InvoiceStatus[] = [
 
 export const HistoryStatuses: InvoiceStatus[] = [InvoiceStatus.Exported];
 
-export type CrewMember = {
-  id: string;
-  displayName: string;
-  role: FieldRole;
-};
-
 export type InvoiceEvent = {
   id: string;
   label: string;
@@ -60,8 +68,14 @@ export type Invoice = {
   id: string;
   origin: InvoiceOrigin;
   status: InvoiceStatus;
+  /** The trip this invoice hangs off. Many invoices share one trip. */
+  tripId: string | null;
+  assignmentId: string | null;
   ownerId: string;
+  /** Seat on this trip (not an account type). */
   ownerRole: FieldRole;
+  carPosition: CarPosition | null;
+  tripLeg: number | null;
   counterpartId: string | null;
   counterpartName: string | null;
   ownerName: string;
@@ -77,14 +91,17 @@ export type Invoice = {
   exportedAt: string | null;
 };
 
-export const DEFAULT_DRIVER_EVENTS = [
-  "On way to location",
-  "Arrived pick-up (PuP)",
-  "On route to drop-off (DoP)",
-  "Arrived drop-off (DoP)",
-  "Heading to home base",
-  "At home base",
+export const DEFAULT_TRANSIT_EVENTS = [
+  "UK team on way to location",
+  "UK team arrived PuP",
+  "UK team on route to DoP",
+  "UK team arrived at DoP",
+  "UK team departing for home base",
+  "UK team at home base",
 ] as const;
+
+/** @deprecated Use DEFAULT_TRANSIT_EVENTS */
+export const DEFAULT_DRIVER_EVENTS = DEFAULT_TRANSIT_EVENTS;
 
 export function displayStatus(status: InvoiceStatus): string {
   switch (status) {
@@ -111,7 +128,7 @@ export function crewDisplayOrder(invoice: Pick<Invoice, "ownerName" | "ownerRole
   secondary: { name: string; role: FieldRole } | null;
 } {
   const otherRole: FieldRole =
-    invoice.ownerRole === UserRole.Driver ? UserRole.Passenger : UserRole.Driver;
+    invoice.ownerRole === TripRole.Driver ? TripRole.Passenger : TripRole.Driver;
   return {
     primary: { name: invoice.ownerName, role: invoice.ownerRole },
     secondary: invoice.counterpartName
@@ -120,7 +137,24 @@ export function crewDisplayOrder(invoice: Pick<Invoice, "ownerName" | "ownerRole
   };
 }
 
-export function serializeForCompare(invoice: Pick<Invoice, "events" | "expenses" | "noExpenses" | "tripReference" | "route" | "jobDate" | "counterpartId">): string {
+export function hoursFromEvents(events: Pick<InvoiceEvent, "occurredAt">[]): number | null {
+  const times = events
+    .map((e) => e.occurredAt)
+    .filter((t): t is string => Boolean(t))
+    .map((t) => Date.parse(t))
+    .filter((n) => !Number.isNaN(n))
+    .sort((a, b) => a - b);
+  if (times.length < 2) return null;
+  const hours = (times[times.length - 1] - times[0]) / 3_600_000;
+  return Math.round(hours * 100) / 100;
+}
+
+export function serializeForCompare(
+  invoice: Pick<
+    Invoice,
+    "events" | "expenses" | "noExpenses" | "tripReference" | "route" | "jobDate" | "counterpartId"
+  >,
+): string {
   return JSON.stringify({
     tripReference: invoice.tripReference,
     route: invoice.route,
