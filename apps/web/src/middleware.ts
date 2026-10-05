@@ -32,7 +32,7 @@ export async function middleware(request: NextRequest) {
   }
   if (user && isLogin) {
     const redirect = request.nextUrl.clone();
-    redirect.pathname = "/invoices";
+    redirect.pathname = "/trips";
     return NextResponse.redirect(redirect);
   }
   return response;

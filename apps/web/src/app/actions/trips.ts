@@ -1,0 +1,402 @@
+"use server";
+
+/**
+ * Admin trip writes. Create is validate → insert trip/cars/assignments, and
+ * hard-delete on any failure so a half-saved row cannot block (reference, leg).
+ */
+import {
+  AccountRole,
+  AssignmentStatus,
+  CarPosition,
+  TripStatus,
+  canAssignUserToTrip,
+  canCloseTripAsHistory,
+  defaultCarPosition,
+  hasActiveAssignment,
+  isClosedHistoryTrip,
+  type Assignment,
+  type Trip,
+} from "@rariro/domain";
+import { AuthError, requireAdmin } from "@/lib/auth";
+import { hardDeleteTrip, purgeIncompleteTripAt } from "@/lib/trip-write";
+
+export type TripListItem = {
+  id: string;
+  reference: string;
+  leg: number;
+  job_date: string | null;
+  route: string | null;
+  status: "draft" | "open" | "closed";
+  cars: { id: string; position: "lead" | "rear"; vehicle_label: string | null }[];
+  assignments: {
+    id: string;
+    car_id: string;
+    user_id: string;
+    trip_role: "driver" | "passenger";
+    status: "pending_accept" | "accepted" | "released";
+    full_name: string;
+  }[];
+};
+
+export async function listTrips(): Promise<{ trips: TripListItem[]; error: string | null }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: trips, error } = await supabase
+      .from("trips")
+      .select("id, reference, leg, job_date, route, status")
+      .order("created_at", { ascending: false });
+    if (error) return { trips: [], error: error.message };
+    const ids = (trips ?? []).map((t) => t.id);
+    if (ids.length === 0) return { trips: [], error: null };
+
+    const { data: cars } = await supabase.from("trip_cars").select("id, trip_id, position, vehicle_label").in("trip_id", ids);
+    const { data: asg } = await supabase
+      .from("assignments")
+      .select("id, trip_id, car_id, user_id, trip_role, status")
+      .in("trip_id", ids);
+    const userIds = [...new Set((asg ?? []).map((a) => a.user_id))];
+    const { data: names } = userIds.length
+      ? await supabase.from("profiles").select("id, full_name").in("id", userIds)
+      : { data: [] as { id: string; full_name: string }[] };
+    const nameById = Object.fromEntries((names ?? []).map((n) => [n.id, n.full_name]));
+
+    return {
+      trips: (trips ?? [])
+        .map((t) => ({
+          id: t.id,
+          reference: t.reference,
+          leg: t.leg,
+          job_date: t.job_date,
+          route: t.route,
+          status: t.status,
+          cars: (cars ?? [])
+            .filter((c) => c.trip_id === t.id)
+            .map((c) => ({ id: c.id, position: c.position, vehicle_label: c.vehicle_label })),
+          assignments: (asg ?? [])
+            .filter((a) => a.trip_id === t.id)
+            .map((a) => ({
+              id: a.id,
+              car_id: a.car_id,
+              user_id: a.user_id,
+              trip_role: a.trip_role,
+              status: a.status,
+              full_name: nameById[a.user_id] ?? "Unknown",
+            })),
+        }))
+        // Closed trips only stay visible if someone was actually assigned.
+        // Unused / mistyped trips are listed only while still open so they can be deleted.
+        .filter((t) => isClosedHistoryTrip({ status: t.status }, t.assignments) || t.status !== "closed"),
+      error: null,
+    };
+  } catch (e) {
+    return { trips: [], error: e instanceof Error ? e.message : "Failed to load trips." };
+  }
+}
+
+export async function createTrip(form: {
+  reference: string;
+  leg: number;
+  jobDate: string;
+  route: string;
+  carCount: 1 | 2;
+  rearDriverId: string;
+  rearPassengerId: string;
+  leadDriverId?: string;
+  leadPassengerId?: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  let createdTripId: string | undefined;
+  try {
+    const { supabase, user } = await requireAdmin();
+    const reference = form.reference.trim();
+    if (!reference) return { ok: false, error: "Trip reference is required." };
+    const leg = Number(form.leg) || 1;
+    if (leg < 1) return { ok: false, error: "Leg must be 1 or higher." };
+    await purgeIncompleteTripAt(reference, leg);
+
+    const crewIds = [form.rearDriverId, form.rearPassengerId];
+    if (form.carCount === 2) {
+      if (!form.leadDriverId || !form.leadPassengerId) {
+        return { ok: false, error: "Pick a driver and a passenger for the lead car." };
+      }
+      crewIds.push(form.leadDriverId, form.leadPassengerId);
+    }
+    if (crewIds.some((id) => !id)) {
+      return { ok: false, error: "Pick a driver and a passenger for each car." };
+    }
+    if (new Set(crewIds).size !== crewIds.length) {
+      return { ok: false, error: "Each person can only sit in one seat on this trip." };
+    }
+
+    const { data: people } = await supabase
+      .from("profiles")
+      .select("id, account_role, full_name, personal_vehicle_label, personal_vehicle_registration")
+      .in("id", crewIds);
+    if ((people ?? []).length !== crewIds.length) {
+      return { ok: false, error: "One of the selected people was not found." };
+    }
+    if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
+      return { ok: false, error: "Only field users can be put on a trip." };
+    }
+
+    const { data: existingRows } = await supabase
+      .from("assignments")
+      .select("id, trip_id, car_id, user_id, trip_role, status")
+      .in("user_id", crewIds);
+    const existing: Assignment[] = (existingRows ?? []).map((a) => ({
+      id: a.id,
+      tripId: a.trip_id,
+      carId: a.car_id,
+      userId: a.user_id,
+      tripRole: a.trip_role,
+      status: a.status,
+    }));
+    const tripIds = [...new Set(existing.map((a) => a.tripId))];
+    const tripsById: Record<string, { status: Trip["status"] }> = {};
+    if (tripIds.length) {
+      const { data: allTrips } = await supabase.from("trips").select("id, status").in("id", tripIds);
+      for (const t of allTrips ?? []) tripsById[t.id] = { status: t.status };
+    }
+    for (const userId of crewIds) {
+      if (hasActiveAssignment(userId, existing, tripsById)) {
+        const name = (people ?? []).find((p) => p.id === userId)?.full_name ?? "Someone";
+        return { ok: false, error: `${name} is already on a live trip. Close or finish that trip first.` };
+      }
+    }
+
+    const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
+    const caption = (userId: string) => {
+      const p = byId[userId];
+      if (!p) return "Car";
+      const vehicle = [p.personal_vehicle_label, p.personal_vehicle_registration].filter(Boolean).join(" · ");
+      return vehicle ? `${p.full_name} — ${vehicle}` : p.full_name;
+    };
+
+    let { data: trip, error } = await supabase
+      .from("trips")
+      .insert({
+        reference,
+        leg,
+        job_date: form.jobDate || null,
+        route: form.route.trim() || null,
+        status: TripStatus.Open,
+        created_by: user.id,
+      })
+      .select("id")
+      .single();
+    if (error && (error.message.includes("trips_reference_leg_key") || error.message.includes("trips_reference_key"))) {
+      await purgeIncompleteTripAt(reference, leg);
+      const retry = await supabase
+        .from("trips")
+        .insert({
+          reference,
+          leg,
+          job_date: form.jobDate || null,
+          route: form.route.trim() || null,
+          status: TripStatus.Open,
+          created_by: user.id,
+        })
+        .select("id")
+        .single();
+      trip = retry.data;
+      error = retry.error;
+    }
+    if (error || !trip) {
+      if (error?.message?.includes("trips_reference_key")) {
+        return {
+          ok: false,
+          error:
+            "The database still blocks the same reference on a later leg. In Supabase SQL Editor run the contents of supabase/migrations/0002_trip_reference_per_leg.sql once, then try again.",
+        };
+      }
+      if (error?.message?.includes("trips_reference_leg_key")) {
+        return {
+          ok: false,
+          error: "That reference is already used on this leg by a completed trip. Use the next leg number.",
+        };
+      }
+      return { ok: false, error: error?.message ?? "Could not create trip." };
+    }
+    createdTripId = trip.id;
+
+    const abort = async (message: string) => {
+      await hardDeleteTrip(trip.id);
+      return { ok: false as const, error: message };
+    };
+
+    const rows = defaultCarPosition(form.carCount).map((position) => ({
+      trip_id: trip.id,
+      position,
+      vehicle_label:
+        position === CarPosition.Lead ? caption(form.leadDriverId!) : caption(form.rearDriverId),
+    }));
+    const { data: cars, error: carError } = await supabase.from("trip_cars").insert(rows).select("id, position");
+    if (carError || !cars) return abort(carError?.message ?? "Could not save cars.");
+
+    const rear = cars.find((c) => c.position === CarPosition.Rear);
+    const lead = cars.find((c) => c.position === CarPosition.Lead);
+    const seats: { carId: string; userId: string; tripRole: "driver" | "passenger" }[] = [];
+    if (rear) {
+      seats.push(
+        { carId: rear.id, userId: form.rearDriverId, tripRole: "driver" },
+        { carId: rear.id, userId: form.rearPassengerId, tripRole: "passenger" },
+      );
+    }
+    if (lead && form.leadDriverId && form.leadPassengerId) {
+      seats.push(
+        { carId: lead.id, userId: form.leadDriverId, tripRole: "driver" },
+        { carId: lead.id, userId: form.leadPassengerId, tripRole: "passenger" },
+      );
+    }
+    if (seats.length !== crewIds.length) {
+      return abort("Could not build the full crew. The trip was not saved.");
+    }
+    const { error: seatError } = await supabase.from("assignments").insert(
+      seats.map((seat) => ({
+        trip_id: trip.id,
+        car_id: seat.carId,
+        user_id: seat.userId,
+        trip_role: seat.tripRole,
+        status: AssignmentStatus.PendingAccept,
+      })),
+    );
+    if (seatError) return abort(seatError.message);
+    return { ok: true };
+  } catch (e) {
+    if (createdTripId) {
+      try {
+        await hardDeleteTrip(createdTripId);
+      } catch {
+        /* best-effort rollback */
+      }
+    }
+    return { ok: false, error: e instanceof AuthError || e instanceof Error ? e.message : "Could not create trip." };
+  }
+}
+
+export async function assignSeat(form: {
+  tripId: string;
+  carId: string;
+  userId: string;
+  tripRole: "driver" | "passenger";
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase, user } = await requireAdmin();
+
+    const { data: tripRow, error: tripError } = await supabase
+      .from("trips")
+      .select("id, reference, leg, job_date, route, status")
+      .eq("id", form.tripId)
+      .single();
+    if (tripError || !tripRow) return { ok: false, error: "Trip not found." };
+
+    const { data: cars } = await supabase.from("trip_cars").select("id, position, vehicle_label").eq("trip_id", form.tripId);
+    const { data: existingRows } = await supabase
+      .from("assignments")
+      .select("id, trip_id, car_id, user_id, trip_role, status")
+      .or(`user_id.eq.${form.userId},trip_id.eq.${form.tripId}`);
+
+    const { data: person } = await supabase.from("profiles").select("id, account_role").eq("id", form.userId).single();
+    if (!person) return { ok: false, error: "Person not found." };
+
+    const trip: Trip = {
+      id: tripRow.id,
+      reference: tripRow.reference,
+      leg: tripRow.leg,
+      jobDate: tripRow.job_date,
+      route: tripRow.route,
+      status: tripRow.status,
+      cars: (cars ?? []).map((c) => ({
+        id: c.id,
+        position: c.position,
+        vehicleLabel: c.vehicle_label,
+      })),
+    };
+
+    const existing: Assignment[] = (existingRows ?? []).map((a) => ({
+      id: a.id,
+      tripId: a.trip_id,
+      carId: a.car_id,
+      userId: a.user_id,
+      tripRole: a.trip_role,
+      status: a.status,
+    }));
+
+    const tripsById: Record<string, { status: Trip["status"] }> = {};
+    const tripIds = [...new Set(existing.map((a) => a.tripId))];
+    if (tripIds.length) {
+      const { data: allTrips } = await supabase.from("trips").select("id, status").in("id", tripIds);
+      for (const t of allTrips ?? []) tripsById[t.id] = { status: t.status };
+    }
+    tripsById[trip.id] = { status: trip.status };
+
+    const check = canAssignUserToTrip({
+      actor: { id: user.id, accountRole: AccountRole.Admin },
+      userId: form.userId,
+      userAccountRole: person.account_role,
+      trip,
+      seat: { carId: form.carId, tripRole: form.tripRole },
+      existing,
+      tripsById,
+    });
+    if (!check.ok) return { ok: false, error: check.reason };
+
+    const { error } = await supabase.from("assignments").insert({
+      trip_id: form.tripId,
+      car_id: form.carId,
+      user_id: form.userId,
+      trip_role: form.tripRole,
+      status: AssignmentStatus.PendingAccept,
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not assign." };
+  }
+}
+
+export async function closeTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
+    const check = canCloseTripAsHistory(rows ?? []);
+    if (!check.ok) return { ok: false, error: check.reason };
+    const { error } = await supabase.from("trips").update({ status: TripStatus.Closed }).eq("id", tripId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not close trip." };
+  }
+}
+
+/** Remove a trip that never became complete history (unused or not fully accepted). */
+export async function discardIncompleteTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
+    if (canCloseTripAsHistory(rows ?? []).ok) {
+      return { ok: false, error: "This trip was fully accepted. Close it as history instead of discarding." };
+    }
+    await hardDeleteTrip(tripId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not discard trip." };
+  }
+}
+
+/** Remove a mistyped / unused trip. Refused if anyone was assigned. */
+export async function deleteUnusedTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { count } = await supabase
+      .from("assignments")
+      .select("id", { count: "exact", head: true })
+      .eq("trip_id", tripId);
+    if (count && count > 0) {
+      return { ok: false, error: "This trip has assignments. Close it instead of deleting." };
+    }
+    await hardDeleteTrip(tripId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not delete trip." };
+  }
+}

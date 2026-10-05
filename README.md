@@ -1,45 +1,78 @@
 # RARIRO OPS
 
-Field invoicing for security transit teams. One company per install. iOS and Android for drivers and passengers; web for admins.
+Invoicing for security transit teams. **One company per install** (separate Supabase project and deploy per customer). Same codebase: **Expo** (iOS + Android) for field users, **Next.js** for admins.
 
-This is the first scaffold. Screens are shells. Locked product rules live in `packages/domain` and are covered by tests — that package is the source of truth for the test suite.
+There is **no public sign-up**. An admin creates every account.
+
+## If you are new here
+
+Product behaviour is encoded in `packages/domain` and proven by Vitest. Do not re-implement those rules in UI. If a screen disagrees with the domain package, the domain package wins — fix the screen.
+
+| You want to… | Open |
+| --- | --- |
+| Understand accounts vs driver/passenger | `packages/domain/src/roles.ts` |
+| Understand trips, cars, accept, close | `packages/domain/src/trip.ts` |
+| Understand PII (contact, personal car, bank) | `packages/domain/src/profile.ts` |
+| Understand transit reports / invoices | `packages/domain/src/invoice.ts` |
+| Understand who may submit, return, export | `packages/domain/src/rules.ts` |
+| Change the database or RLS | `supabase/migrations/` |
+| Admin: people, trips, invoice review | `apps/web` |
+| Field: accept trip, file report | `apps/mobile` |
+
+```
+apps/mobile          Field app (Expo Router)
+apps/web             Admin web (Next.js App Router)
+packages/domain      Shared types + rules (the spec)
+supabase/migrations  Postgres, RLS, storage bucket
+```
+
+## How work flows
+
+1. Admin signs in on the web → **People** (create field users) → **Trips** (reference + leg, 1–2 cars, driver and passenger per car).
+2. Field user signs in on the phone → **Accept trip** → draft transit report is created → they fill events and submit.
+3. Admin **Invoices**: accept or return with a reason. Close the trip only after **every** assigned person has accepted; that is what stays as closed history.
+4. **Export** (Sheets, pay block, mileage photos) is not built yet. History for field users is **exported** invoices only.
+
+Trip uniqueness is **(reference, leg)** so the same customer/INTL number can be reused on later legs. Creating a trip is all-or-nothing: a failed create is deleted so it cannot block that pair. Incomplete leftovers are purged before a retry.
 
 ## Product rules (locked)
 
-- **Name:** RARIRO OPS
-- **Roles:** admin, driver, passenger. Field accounts are never promoted to admin. Only an admin can create any account, including another admin.
-- **No sign up.** Login only. Admin sets the first password. Optional “change password” on first login; change later in Settings.
-- **Each driver and passenger files their own invoices**, any number, at any time.
-- **Owner is always listed first** on the invoice (then the other crew member).
-- **Expenses** are required for both roles, or they must explicitly choose “no expenses”.
-- **Driver** also records mileage per event; mileage **photos** (camera or gallery) are a follow-on slice, already modelled.
-- **Staff path:** submit complete invoice → In review → Accepted or Returned (email with reasons). Returned cannot be resubmitted unchanged. Accepted is locked. Admin **standard-exports** after Accepted.
-- **Admin path:** create an invoice in a named driver/passenger’s name (fields may be missing) → **force-export only**. Staff invoices are never force-exported.
-- **Field users never see admin-created invoices** until they are force-exported, and then only in **their own export history**. History is exported work only (not merely accepted).
+- **Accounts:** `admin` or `field`. Field logins are never promoted.
+- **Trip role:** driver or passenger is per assignment, not an account type.
+- **Cars:** 1 or 2. Two cars = Lead + Rear. One car = Rear only. Each car has a driver and a passenger.
+- **Live trips:** a person cannot sit on two open trips at once.
+- **Invoices:** each accepted assignment files their own. Expenses or explicit “no expenses”. Returned invoices cannot be resubmitted unchanged.
+- **Admin invoices** (later): created in someone’s name; force-export only.
+- **PII:** owner and admins only. Other field users never see bank/car/phone. Job vehicle on a trip is not the personal car on the profile.
 
-Each customer (your employer, later their client) gets a **separate** Supabase project and deploy of this same repo.
-
-## Repo
-
-```
-apps/mobile     Expo (iOS + Android)
-apps/web        Next.js admin
-packages/domain Shared types and rules (tested)
-supabase/       Schema, RLS, mileage photo bucket
-```
-
-## Run
+## Run locally
 
 ```bash
 npm install
 npm test
 ```
 
-Create a Supabase project, run `supabase/migrations/0001_init.sql`, copy `.env.example` into `apps/web/.env.local` and `apps/mobile/.env`. Seed the first admin in the Supabase dashboard (Auth user + `profiles` row with `role = admin`). There is no public registration.
+Create a Supabase project, then:
+
+1. SQL editor: run `supabase/migrations/0001_init.sql`
+2. SQL editor: run `supabase/migrations/0002_trip_reference_per_leg.sql` (safe to run once; required if `0001` was applied before this constraint existed)
+3. Authentication → Providers → Email: **disable new user sign-ups**
+4. Authentication → Users: add the first admin (email + password)
+5. SQL editor: edit and run `supabase/seed_first_admin.sql` with that user's UUID
+6. Copy keys into env files:
+
+```bash
+cp .env.example apps/web/.env.local
+cp .env.example apps/mobile/.env
+```
+
+Fill `NEXT_PUBLIC_SUPABASE_*` and `EXPO_PUBLIC_SUPABASE_*`. Put `SUPABASE_SERVICE_ROLE_KEY` **only** in `apps/web/.env.local` (creates Auth users; never in the mobile app).
 
 ```bash
 npm run web      # admin at http://localhost:3000
-npm run mobile   # Expo
+npm run mobile   # Expo (iOS / Android)
 ```
 
-Google Sheets export, mileage camera capture, and live review actions are next slices on top of this core.
+## Git
+
+Work on a feature branch, not `main`. Keep domain/schema, admin web, and mobile in separate commits when they can stand alone. Do not commit `.env` files or the service role key.

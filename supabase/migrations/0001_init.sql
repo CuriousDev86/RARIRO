@@ -1,22 +1,34 @@
 -- RARIRO OPS — single-company install
 -- One deployment per customer. No tenant_id.
+-- DEV NOTE: Field users are account_role = field. Driver/passenger is assignment.trip_role.
+-- PII (phone, personal car, bank) is only selectable by self or admin (see RLS).
+-- Counterpart names are stored on invoices so field users never need to read another profile.
 
 create extension if not exists "pgcrypto";
 
-create type public.user_role as enum ('admin', 'driver', 'passenger');
+create type public.account_role as enum ('admin', 'field');
+create type public.trip_role as enum ('driver', 'passenger');
+create type public.car_position as enum ('lead', 'rear');
+create type public.trip_status as enum ('draft', 'open', 'closed');
+create type public.assignment_status as enum ('pending_accept', 'accepted', 'released');
 create type public.invoice_origin as enum ('staff', 'admin');
 create type public.invoice_status as enum ('draft', 'in_review', 'returned', 'accepted', 'exported');
 create type public.export_kind as enum ('standard', 'forced');
 
 create table public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
-  role public.user_role not null,
+  account_role public.account_role not null,
   full_name text not null,
   email text not null unique,
+  phone text,
+  personal_vehicle_label text,
+  personal_vehicle_registration text,
+  bank_account_name text,
+  bank_account_number text,
+  bank_sort_code text,
   password_change_suggested boolean not null default true,
   created_by uuid references public.profiles (id),
-  created_at timestamptz not null default now(),
-  constraint field_or_admin check (role in ('admin', 'driver', 'passenger'))
+  created_at timestamptz not null default now()
 );
 
 create table public.clients (
@@ -26,12 +38,54 @@ create table public.clients (
   created_at timestamptz not null default now()
 );
 
+-- Customer / INTL reference can repeat across legs. Uniqueness is (reference, leg).
+create table public.trips (
+  id uuid primary key default gen_random_uuid(),
+  reference text not null,
+  leg int not null default 1,
+  job_date date,
+  route text,
+  client_id uuid references public.clients (id),
+  status public.trip_status not null default 'draft',
+  created_by uuid not null references public.profiles (id),
+  created_at timestamptz not null default now(),
+  constraint leg_positive check (leg >= 1),
+  unique (reference, leg)
+);
+
+create table public.trip_cars (
+  id uuid primary key default gen_random_uuid(),
+  trip_id uuid not null references public.trips (id) on delete cascade,
+  position public.car_position not null,
+  vehicle_label text,
+  unique (trip_id, position)
+);
+
+create table public.assignments (
+  id uuid primary key default gen_random_uuid(),
+  trip_id uuid not null references public.trips (id) on delete cascade,
+  car_id uuid not null references public.trip_cars (id) on delete cascade,
+  user_id uuid not null references public.profiles (id),
+  trip_role public.trip_role not null,
+  status public.assignment_status not null default 'pending_accept',
+  created_at timestamptz not null default now(),
+  unique (trip_id, car_id, trip_role),
+  unique (trip_id, user_id)
+);
+
 create table public.invoices (
   id uuid primary key default gen_random_uuid(),
   origin public.invoice_origin not null,
   status public.invoice_status not null default 'draft',
+  trip_id uuid references public.trips (id),
+  assignment_id uuid references public.assignments (id),
   owner_id uuid not null references public.profiles (id),
+  owner_role public.trip_role not null,
+  car_position public.car_position,
+  trip_leg int,
+  owner_name text not null,
   counterpart_id uuid references public.profiles (id),
+  counterpart_name text,
   client_id uuid references public.clients (id),
   trip_reference text,
   route text,
@@ -74,6 +128,7 @@ create table public.audit_log (
   id uuid primary key default gen_random_uuid(),
   actor_id uuid references public.profiles (id),
   invoice_id uuid references public.invoices (id) on delete set null,
+  trip_id uuid references public.trips (id) on delete set null,
   action text not null,
   detail jsonb,
   created_at timestamptz not null default now()
@@ -86,32 +141,48 @@ stable
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and role = 'admin'
+    where id = auth.uid() and account_role = 'admin'
   );
-$$;
-
-create or replace function public.current_role()
-returns public.user_role
-language sql
-stable
-as $$
-  select role from public.profiles where id = auth.uid();
 $$;
 
 alter table public.profiles enable row level security;
 alter table public.clients enable row level security;
+alter table public.trips enable row level security;
+alter table public.trip_cars enable row level security;
+alter table public.assignments enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_events enable row level security;
 alter table public.expenses enable row level security;
 alter table public.audit_log enable row level security;
 
--- Profiles: users see themselves; admins see all. No self-insert (admin API / service role creates users).
+-- PII: self or admin only. Field users never read another person's bank/car/phone.
 create policy profiles_select_self_or_admin on public.profiles
   for select using (id = auth.uid() or public.is_admin());
 
-create policy profiles_update_self_password_flag on public.profiles
-  for update using (id = auth.uid() or public.is_admin())
-  with check (id = auth.uid() or public.is_admin());
+create policy profiles_update_self on public.profiles
+  for update using (id = auth.uid())
+  with check (id = auth.uid());
+
+-- Field users must not change account_role or email via the client.
+create or replace function public.profiles_self_update_guard()
+returns trigger
+language plpgsql
+as $$
+begin
+  if NEW.account_role is distinct from OLD.account_role then
+    raise exception 'account role cannot be changed';
+  end if;
+  if NEW.email is distinct from OLD.email then
+    raise exception 'email cannot be changed here';
+  end if;
+  NEW.created_by := OLD.created_by;
+  return NEW;
+end;
+$$;
+
+create trigger profiles_self_update_guard
+  before update on public.profiles
+  for each row execute function public.profiles_self_update_guard();
 
 create policy clients_admin_all on public.clients
   for all using (public.is_admin()) with check (public.is_admin());
@@ -119,7 +190,69 @@ create policy clients_admin_all on public.clients
 create policy clients_field_read on public.clients
   for select using (auth.uid() is not null);
 
--- Working list: staff see own staff-origin invoices that are not yet exported.
+create policy trips_admin_all on public.trips
+  for all using (public.is_admin()) with check (public.is_admin());
+
+create policy trips_assigned_read on public.trips
+  for select using (
+    public.is_admin()
+    or exists (
+      select 1 from public.assignments a
+      where a.trip_id = trips.id and a.user_id = auth.uid()
+    )
+  );
+
+create policy trip_cars_admin_all on public.trip_cars
+  for all using (public.is_admin()) with check (public.is_admin());
+
+create policy trip_cars_assigned_read on public.trip_cars
+  for select using (
+    public.is_admin()
+    or exists (
+      select 1 from public.assignments a
+      where a.trip_id = trip_cars.trip_id and a.user_id = auth.uid()
+    )
+  );
+
+create policy assignments_admin_all on public.assignments
+  for all using (public.is_admin()) with check (public.is_admin());
+
+create policy assignments_self_read on public.assignments
+  for select using (user_id = auth.uid() or public.is_admin());
+
+-- Accept: field user may only flip pending_accept -> accepted on their own row.
+create policy assignments_self_accept on public.assignments
+  for update using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+create or replace function public.assignments_field_update_guard()
+returns trigger
+language plpgsql
+as $$
+begin
+  if public.is_admin() then
+    return NEW;
+  end if;
+  if OLD.user_id is distinct from auth.uid() then
+    raise exception 'not allowed';
+  end if;
+  if NEW.user_id is distinct from OLD.user_id
+    or NEW.trip_id is distinct from OLD.trip_id
+    or NEW.car_id is distinct from OLD.car_id
+    or NEW.trip_role is distinct from OLD.trip_role then
+    raise exception 'cannot change assignment details';
+  end if;
+  if OLD.status = 'pending_accept' and NEW.status = 'accepted' then
+    return NEW;
+  end if;
+  raise exception 'invalid assignment update';
+end;
+$$;
+
+create trigger assignments_field_update_guard
+  before update on public.assignments
+  for each row execute function public.assignments_field_update_guard();
+
 create policy invoices_staff_select_working on public.invoices
   for select using (
     public.is_admin()
@@ -214,7 +347,6 @@ create policy audit_admin_read on public.audit_log
 create policy audit_insert_authenticated on public.audit_log
   for insert with check (auth.uid() is not null);
 
--- Mileage photos are private; path is stored on invoice_events.mileage_photo_path
 insert into storage.buckets (id, name, public)
 values ('mileage-photos', 'mileage-photos', false)
 on conflict (id) do nothing;

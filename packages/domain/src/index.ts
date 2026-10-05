@@ -1,3 +1,9 @@
+/**
+ * Public surface for web and mobile. Import from `@rariro/domain`, not from
+ * nested files in the apps — that keeps one place to change product rules.
+ */
 export * from "./roles";
+export * from "./trip";
+export * from "./profile";
 export * from "./invoice";
 export * from "./rules";
