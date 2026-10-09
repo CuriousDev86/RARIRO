@@ -30,6 +30,7 @@ function InvoiceBanner({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill status={inv.status} kind="invoice" />
+            {!inv.assignment_id ? <StatusPill status="custom" /> : null}
             <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
           </div>
           <p className="mt-1 font-medium">{invoiceLabel(inv)}</p>

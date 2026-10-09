@@ -36,6 +36,7 @@ export default function HomeScreen() {
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [unreadNotices, setUnreadNotices] = useState(0);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -70,6 +71,8 @@ export default function HomeScreen() {
       : { data: [] as { assignment_id: string; status: string }[] };
     let invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
     const uid = session.session.user.id;
+    const unread = await supabase.from("notices").select("id", { count: "exact", head: true }).eq("user_id", uid).is("read_at", null);
+    setUnreadNotices(unread.error ? 0 : unread.count ?? 0);
     const carIds = [...new Set(list.map((r) => r.car_id))];
     const { data: crew } = carIds.length
       ? await supabase.from("assignments").select("id, trip_id, car_id, status").in("car_id", carIds)
@@ -212,6 +215,14 @@ export default function HomeScreen() {
         Both people in the car must accept before anyone can start. Either of you can start, forfeit, or
         complete — that ends the job for both. Unsent reports go to Invoice backlog.
       </Text>
+      {unreadNotices > 0 ? (
+        <Pressable style={styles.noticeBanner} onPress={() => router.push("/notices")}>
+          <Text style={styles.noticeTitle}>
+            {unreadNotices === 1 ? "1 unread notice" : `${unreadNotices} unread notices`}
+          </Text>
+          <Text style={styles.noticeBody}>Admin returned or exported a report. Open notices.</Text>
+        </Pressable>
+      ) : null}
       {crewLive ? (
         <Pressable style={styles.banner} onPress={() => router.push(`/invoice/${crewLive.id}`)}>
           <Text style={styles.bannerTitle}>Your crew started this job</Text>
@@ -278,9 +289,19 @@ export default function HomeScreen() {
           </View>
         );
       })}
+      <Link href="/notices" asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Notices</Text>
+        </Pressable>
+      </Link>
       <Link href="/backlog" replace asChild>
         <Pressable style={styles.link}>
           <Text style={styles.linkText}>Invoice backlog</Text>
+        </Pressable>
+      </Link>
+      <Link href="/custom" asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Custom invoice</Text>
         </Pressable>
       </Link>
       <Link href="/history" replace asChild>
@@ -311,6 +332,16 @@ const styles = StyleSheet.create({
   },
   bannerTitle: { color: "#7dcca0", fontWeight: "700", fontSize: 15 },
   bannerBody: { color: "#c5e6d2", marginTop: 6, lineHeight: 20 },
+  noticeBanner: {
+    borderWidth: 1,
+    borderColor: "#c44b3c",
+    backgroundColor: "#3a1c18",
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 16,
+  },
+  noticeTitle: { color: "#f0a090", fontWeight: "700", fontSize: 15 },
+  noticeBody: { color: "#f0a090", marginTop: 6, lineHeight: 20 },
   error: { color: "#c44b3c", marginBottom: 12 },
   card: { borderWidth: 1, borderColor: "#243041", backgroundColor: "#151c24", borderRadius: 12, padding: 16, marginBottom: 12 },
   badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },

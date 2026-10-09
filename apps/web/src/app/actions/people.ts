@@ -1,6 +1,7 @@
 "use server";
 
-import { AccountRole, canCreateAccount } from "@rariro/domain";
+import { AccountRole, canCreateAccount, canDeleteAccount } from "@rariro/domain";
+import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/admin";
 
@@ -84,6 +85,79 @@ export async function createPerson(form: {
     return { ok: true };
   } catch (e) {
     const message = e instanceof AuthError || e instanceof Error ? e.message : "Could not create person.";
+    return { ok: false, error: message };
+  }
+}
+
+export async function deletePerson(userId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { user } = await requireAdmin();
+    const service = createServiceClient();
+    const { data: target, error: targetError } = await service
+      .from("profiles")
+      .select("id, account_role, full_name, email")
+      .eq("id", userId)
+      .maybeSingle();
+    if (targetError || !target) return { ok: false, error: targetError?.message ?? "Person not found." };
+
+    const { count } = await service
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("account_role", AccountRole.Admin);
+    const check = canDeleteAccount({
+      actor: { id: user.id, accountRole: AccountRole.Admin },
+      target: { id: target.id, accountRole: target.account_role as "admin" | "field" },
+      adminCount: count ?? 0,
+    });
+    if (!check.ok) return { ok: false, error: check.reason };
+
+    const { error: counterpartError } = await service
+      .from("invoices")
+      .update({ counterpart_id: null })
+      .eq("counterpart_id", userId)
+      .neq("owner_id", userId);
+    if (counterpartError) return { ok: false, error: counterpartError.message };
+
+    const { error: exportedByError } = await service.from("invoices").update({ exported_by: null }).eq("exported_by", userId);
+    if (exportedByError) return { ok: false, error: exportedByError.message };
+
+    const { error: ownedError } = await service.from("invoices").delete().eq("owner_id", userId);
+    if (ownedError) return { ok: false, error: ownedError.message };
+
+    const { error: createdInvError } = await service.from("invoices").delete().eq("created_by", userId);
+    if (createdInvError) return { ok: false, error: createdInvError.message };
+
+    const { error: asgError } = await service.from("assignments").delete().eq("user_id", userId);
+    if (asgError) return { ok: false, error: asgError.message };
+
+    const { error: tripCreatedError } = await service.from("trips").update({ created_by: user.id }).eq("created_by", userId);
+    if (tripCreatedError) return { ok: false, error: tripCreatedError.message };
+
+    const { error: profileCreatedError } = await service.from("profiles").update({ created_by: null }).eq("created_by", userId);
+    if (profileCreatedError) return { ok: false, error: profileCreatedError.message };
+
+    const { error: auditError } = await service.from("audit_log").update({ actor_id: null }).eq("actor_id", userId);
+    if (auditError) return { ok: false, error: auditError.message };
+
+    const { error: profileError } = await service.from("profiles").delete().eq("id", userId);
+    if (profileError) return { ok: false, error: profileError.message };
+
+    const removed = await service.auth.admin.deleteUser(userId);
+    if (removed.error) return { ok: false, error: removed.error.message };
+
+    await service.from("audit_log").insert({
+      actor_id: user.id,
+      action: "delete_person",
+      detail: { email: target.email, full_name: target.full_name, account_role: target.account_role },
+    });
+
+    revalidatePath("/people");
+    revalidatePath("/trips");
+    revalidatePath("/invoices");
+    revalidatePath("/exports");
+    return { ok: true };
+  } catch (e) {
+    const message = e instanceof AuthError || e instanceof Error ? e.message : "Could not delete person.";
     return { ok: false, error: message };
   }
 }

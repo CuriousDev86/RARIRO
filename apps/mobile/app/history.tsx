@@ -1,4 +1,4 @@
-import { AssignmentStatus, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
+import { AssignmentStatus, InvoiceStatus, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 
 type Row = {
   id: string;
+  openId: string;
   trip_role: string;
   status: string;
   invoiceStatus: string | null;
@@ -14,6 +15,7 @@ type Row = {
   leg: number;
   reference: string;
   route: string | null;
+  custom: boolean;
 };
 
 export default function HistoryScreen() {
@@ -51,24 +53,43 @@ export default function HistoryScreen() {
       ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
       : { data: [] as { assignment_id: string; status: string }[] };
     const invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
+    const { data: customs } = await supabase
+      .from("invoices")
+      .select("id, owner_role, status, job_date, trip_leg, trip_reference, route")
+      .eq("owner_id", session.session.user.id)
+      .is("assignment_id", null)
+      .in("status", [InvoiceStatus.InReview, InvoiceStatus.Accepted, InvoiceStatus.Exported]);
+    const tripRows: Row[] = list.map((r) => {
+      const trip = tripById[r.trip_id];
+      return {
+        id: r.id,
+        openId: r.id,
+        trip_role: r.trip_role,
+        status: r.status,
+        invoiceStatus: invoiceByAsg[r.id] ?? null,
+        jobDate: trip?.job_date ?? null,
+        leg: trip?.leg ?? 0,
+        reference: trip?.reference ?? "Trip",
+        route: trip?.route ?? null,
+        custom: false,
+      };
+    });
+    const customRows: Row[] = (customs ?? []).map((i) => ({
+      id: i.id,
+      openId: i.id,
+      trip_role: i.owner_role,
+      status: "custom",
+      invoiceStatus: i.status,
+      jobDate: i.job_date,
+      leg: i.trip_leg ?? 0,
+      reference: i.trip_reference ?? "Custom",
+      route: i.route,
+      custom: true,
+    }));
     setRows(
-      list
-        .map((r) => {
-          const trip = tripById[r.trip_id];
-          return {
-            id: r.id,
-            trip_role: r.trip_role,
-            status: r.status,
-            invoiceStatus: invoiceByAsg[r.id] ?? null,
-            jobDate: trip?.job_date ?? null,
-            leg: trip?.leg ?? 0,
-            reference: trip?.reference ?? "Trip",
-            route: trip?.route ?? null,
-          };
-        })
-        .sort((a, b) =>
-          compareHistoryNewestFirst({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg }),
-        ),
+      [...tripRows, ...customRows].sort((a, b) =>
+        compareHistoryNewestFirst({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg }),
+      ),
     );
   }, []);
 
@@ -96,8 +117,8 @@ export default function HistoryScreen() {
     >
       <Text style={styles.title}>Trip history</Text>
       <Text style={styles.sub}>
-        Jobs you went Live on, then completed — and jobs that were Live but forfeited. Newest first. When admin exports
-        your report it shows as Exported.
+        Jobs you went Live on, then completed — jobs that were Live but forfeited — and custom invoices once sent.
+        Newest first. When admin exports your report it shows as Exported.
       </Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {rows.length === 0 ? <Text style={styles.sub}>No completed or forfeited trips yet.</Text> : null}
@@ -114,8 +135,8 @@ export default function HistoryScreen() {
           <Text style={styles.cardBody}>
             {row.trip_role} · {row.route ?? "No route"}
           </Text>
-          {row.status === AssignmentStatus.Completed ? (
-            <Link href={`/invoice/${row.id}`} asChild>
+          {row.custom || row.status === AssignmentStatus.Completed ? (
+            <Link href={`/invoice/${row.openId}`} asChild>
               <Pressable style={styles.button}>
                 <Text style={styles.buttonText}>
                   {row.invoiceStatus === "returned" || row.invoiceStatus === "draft" ? "Open transit report" : "View transit report"}

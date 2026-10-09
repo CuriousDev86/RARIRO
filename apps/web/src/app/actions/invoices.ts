@@ -5,6 +5,7 @@ import {
   AccountRole,
   InvoiceOrigin,
   InvoiceStatus,
+  NoticeKind,
   canAcceptInvoice,
   canReturnInvoice,
   canStandardExport,
@@ -14,6 +15,7 @@ import {
 } from "@rariro/domain";
 import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
+import { notifyInvoiceOwner } from "@/lib/notify-invoice-owner";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type InvoiceListItem = {
@@ -175,7 +177,11 @@ export async function getInvoiceForExport(invoiceId: string): Promise<{ invoice:
 export async function markInvoiceExported(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const { supabase, user } = await requireAdmin();
-    const { data: invoice } = await supabase.from("invoices").select("id, origin, status").eq("id", invoiceId).single();
+    const { data: invoice } = await supabase
+      .from("invoices")
+      .select("id, origin, status, owner_id, title, trip_reference")
+      .eq("id", invoiceId)
+      .single();
     if (!invoice) return { ok: false, error: "Invoice not found." };
     if (!canStandardExport({ id: user.id, accountRole: AccountRole.Admin }, invoice)) {
       return { ok: false, error: "Only an accepted staff invoice can be exported." };
@@ -191,6 +197,14 @@ export async function markInvoiceExported(invoiceId: string): Promise<{ ok: true
       })
       .eq("id", invoiceId);
     if (error) return { ok: false, error: error.message };
+    await notifyInvoiceOwner({
+      supabase,
+      actorId: user.id,
+      ownerId: invoice.owner_id,
+      invoiceId,
+      invoiceLabel: invoice.title || invoice.trip_reference || "Transit report",
+      kind: NoticeKind.InvoiceExported,
+    }).catch(() => undefined);
     revalidatePath("/exports");
     revalidatePath("/invoices");
     return { ok: true };
@@ -224,7 +238,11 @@ export async function returnInvoice(
     const { supabase, user } = await requireAdmin();
     const trimmed = reason.trim();
     if (!trimmed) return { ok: false, error: "A return reason is required." };
-    const { data: invoice } = await supabase.from("invoices").select("id, origin, status").eq("id", invoiceId).single();
+    const { data: invoice } = await supabase
+      .from("invoices")
+      .select("id, origin, status, owner_id, title, trip_reference")
+      .eq("id", invoiceId)
+      .single();
     if (!invoice) return { ok: false, error: "Invoice not found." };
     if (!canReturnInvoice({ id: user.id, accountRole: AccountRole.Admin }, invoice)) {
       return { ok: false, error: "This invoice is not waiting for review." };
@@ -234,6 +252,15 @@ export async function returnInvoice(
       .update({ status: InvoiceStatus.Returned, return_reason: trimmed })
       .eq("id", invoiceId);
     if (error) return { ok: false, error: error.message };
+    await notifyInvoiceOwner({
+      supabase,
+      actorId: user.id,
+      ownerId: invoice.owner_id,
+      invoiceId,
+      invoiceLabel: invoice.title || invoice.trip_reference || "Transit report",
+      kind: NoticeKind.InvoiceReturned,
+      reason: trimmed,
+    }).catch(() => undefined);
     revalidatePath("/invoices");
     return { ok: true };
   } catch (e) {

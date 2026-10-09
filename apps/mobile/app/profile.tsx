@@ -120,9 +120,19 @@ export default function ProfileScreen() {
       <Pressable style={styles.button} onPress={save}>
         <Text style={styles.buttonText}>Save</Text>
       </Pressable>
+      <Link href="/notices" asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Notices</Text>
+        </Pressable>
+      </Link>
       <Link href="/backlog" replace asChild>
         <Pressable style={styles.link}>
           <Text style={styles.linkText}>Invoice backlog</Text>
+        </Pressable>
+      </Link>
+      <Link href="/custom" asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Custom invoice</Text>
         </Pressable>
       </Link>
       <Link href="/home" replace asChild>

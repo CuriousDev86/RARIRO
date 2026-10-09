@@ -8,6 +8,8 @@ import {
   canAdminCreateOnBehalf,
   canChangeAccountRole,
   canCreateAccount,
+  canDeleteAccount,
+  canCreateCustomInvoice,
   canCreateOwnInvoice,
   canEditInvoice,
   canForceExport,
@@ -91,6 +93,37 @@ describe("accounts", () => {
     expect(canCreateAccount(AccountRole.Admin, AccountRole.Admin)).toBe(true);
     expect(canCreateAccount(AccountRole.Admin, AccountRole.Field)).toBe(true);
     expect(canCreateAccount(AccountRole.Field, AccountRole.Admin)).toBe(false);
+  });
+
+  it("lets an admin delete a field user, but not themselves or the last admin", () => {
+    expect(
+      canDeleteAccount({
+        actor: admin,
+        target: { id: "user-1", accountRole: AccountRole.Field },
+        adminCount: 1,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      canDeleteAccount({
+        actor: admin,
+        target: { id: admin.id, accountRole: AccountRole.Admin },
+        adminCount: 2,
+      }),
+    ).toEqual({ ok: false, reason: "You cannot delete your own login." });
+    expect(
+      canDeleteAccount({
+        actor: admin,
+        target: { id: "admin-2", accountRole: AccountRole.Admin },
+        adminCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "Keep at least one admin." });
+    expect(
+      canDeleteAccount({
+        actor: fieldUser,
+        target: { id: "user-9", accountRole: AccountRole.Field },
+        adminCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "Only an admin can delete an account." });
   });
 });
 
@@ -181,6 +214,14 @@ describe("journey copy and backlog", () => {
         dismissed: false,
       }),
     ).toBe(false);
+    expect(
+      canDismissBacklogInvoice({
+        actor: fieldUser,
+        invoice: invoice(),
+        assignmentStatus: "custom",
+        dismissed: false,
+      }),
+    ).toBe(true);
   });
 
   it("builds the default title from date, leg, reference and route", () => {
@@ -291,6 +332,14 @@ describe("review lifecycle", () => {
       canCreateOwnInvoice(fieldUser, { ...liveAssignment, status: AssignmentStatus.Accepted }),
     ).toBe(false);
     expect(canCreateOwnInvoice(admin, liveAssignment)).toBe(false);
+  });
+
+  it("lets a field user create a custom invoice without a live trip", () => {
+    expect(canCreateCustomInvoice(fieldUser)).toBe(true);
+    expect(canCreateCustomInvoice(admin)).toBe(false);
+    expect(
+      canSubmitForReview(fieldUser, invoice({ tripId: null, assignmentId: null }), { requireMileagePhotos: false }),
+    ).toEqual({ ok: true });
   });
 });
 

@@ -58,6 +58,11 @@ export function canCreateOwnInvoice(actor: Actor, assignment?: Assignment): bool
   return canFileInvoiceOnTrip(actor, assignment);
 }
 
+/** After dismiss, or for work with no live trip: a new staff draft, not an admin-origin invoice. */
+export function canCreateCustomInvoice(actor: Actor): boolean {
+  return isFieldAccount(actor.accountRole);
+}
+
 export function canAdminCreateOnBehalf(actor: Actor, ownerRole: FieldRole): boolean {
   return isAdmin(actor.accountRole) && isFieldRole(ownerRole);
 }
@@ -189,5 +194,6 @@ export function canDismissBacklogInvoice(params: {
   if (!isFieldAccount(params.actor.accountRole) || params.actor.id !== params.invoice.ownerId) return false;
   if (params.dismissed) return false;
   if (params.invoice.status !== InvoiceStatus.Draft && params.invoice.status !== InvoiceStatus.Returned) return false;
+  if (!params.assignmentStatus || params.assignmentStatus === "custom") return true;
   return params.assignmentStatus === "completed" || params.assignmentStatus === "forfeited";
 }

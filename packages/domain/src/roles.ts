@@ -50,6 +50,24 @@ export function canCreateAccount(actor: AccountRole, _target: AccountRole): bool
   return isAdmin(actor);
 }
 
+/** Admin may remove a login. They cannot remove themselves or the last admin. */
+export function canDeleteAccount(params: {
+  actor: Actor;
+  target: { id: string; accountRole: AccountRole };
+  adminCount: number;
+}): { ok: true } | { ok: false; reason: string } {
+  if (!isAdmin(params.actor.accountRole)) {
+    return { ok: false, reason: "Only an admin can delete an account." };
+  }
+  if (params.actor.id === params.target.id) {
+    return { ok: false, reason: "You cannot delete your own login." };
+  }
+  if (params.target.accountRole === AccountRole.Admin && params.adminCount < 2) {
+    return { ok: false, reason: "Keep at least one admin." };
+  }
+  return { ok: true };
+}
+
 /** @deprecated Use TripRole. Kept so invoice ownerRole reads clearly in tests and UI. */
 export const UserRole = {
   Admin: AccountRole.Admin,

@@ -146,6 +146,7 @@ export default function InvoiceScreen() {
   const [jobDate, setJobDate] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
+  const [linkedAssignmentId, setLinkedAssignmentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -154,17 +155,31 @@ export default function InvoiceScreen() {
       router.replace("/");
       return;
     }
-    const { data: invoice } = await supabase
+    const { data: byAssignment } = await supabase
       .from("invoices")
-      .select("id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg")
+      .select(
+        "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg",
+      )
       .eq("assignment_id", assignmentId)
       .eq("owner_id", session.session.user.id)
       .maybeSingle();
+    const { data: byId } = byAssignment
+      ? { data: byAssignment }
+      : await supabase
+          .from("invoices")
+          .select(
+            "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg",
+          )
+          .eq("id", assignmentId)
+          .eq("owner_id", session.session.user.id)
+          .maybeSingle();
+    const invoice = byAssignment ?? byId ?? null;
     if (!invoice) {
       setMessage("No draft yet. Accept the trip first.");
       return;
     }
     setInvoiceId(invoice.id);
+    setLinkedAssignmentId(invoice.assignment_id);
     setStatus(invoice.status);
     setOwnerRole(invoice.owner_role);
     setNoExpenses(invoice.no_expenses);
@@ -179,8 +194,16 @@ export default function InvoiceScreen() {
           route: invoice.route,
         }),
     );
-    const { data: asg } = await supabase.from("assignments").select("status").eq("id", assignmentId).maybeSingle();
-    setAssignmentStatus(asg?.status ?? null);
+    if (invoice.assignment_id) {
+      const { data: asg } = await supabase
+        .from("assignments")
+        .select("status")
+        .eq("id", invoice.assignment_id)
+        .maybeSingle();
+      setAssignmentStatus(asg?.status ?? null);
+    } else {
+      setAssignmentStatus(null);
+    }
     const { data: ev } = await supabase
       .from("invoice_events")
       .select("id, label, location, occurred_at, odometer")
@@ -343,7 +366,7 @@ export default function InvoiceScreen() {
     const { data: invoice } = await supabase
       .from("invoices")
       .select(
-        "id, origin, status, owner_id, owner_role, counterpart_id, no_expenses, trip_reference, route, job_date, title, last_submitted_snapshot",
+        "id, origin, status, owner_id, owner_role, counterpart_id, assignment_id, no_expenses, trip_reference, route, job_date, title, last_submitted_snapshot",
       )
       .eq("id", invoiceId)
       .single();
@@ -356,7 +379,7 @@ export default function InvoiceScreen() {
       origin: invoice.origin as Invoice["origin"],
       status: invoice.status as Invoice["status"],
       tripId: null,
-      assignmentId: assignmentId ?? null,
+      assignmentId: invoice.assignment_id ?? linkedAssignmentId,
       ownerId: invoice.owner_id,
       ownerRole: invoice.owner_role,
       carPosition: null,
@@ -424,16 +447,20 @@ export default function InvoiceScreen() {
     }
     setStatus(InvoiceStatus.InReview);
     setMessageOk(true);
-    setMessage("Sent for review. It is now on the admin Invoices page. Complete the job when you are finished on site.");
+    setMessage(
+      linkedAssignmentId
+        ? "Sent for review. It is now on the admin Invoices page. Complete the job when you are finished on site."
+        : "Sent for review. It is now on the admin Invoices page.",
+    );
   }
 
   async function completeJob() {
-    if (!assignmentId) return;
+    if (!linkedAssignmentId) return;
     setBusy(true);
     const { error } = await supabase
       .from("assignments")
       .update({ status: "completed" })
-      .eq("id", assignmentId)
+      .eq("id", linkedAssignmentId)
       .eq("status", "live");
     setBusy(false);
     if (error) {
@@ -588,7 +615,7 @@ export default function InvoiceScreen() {
           <Pressable style={styles.secondary} onPress={saveDraft} disabled={busy}>
             <Text style={styles.secondaryText}>{busy ? "Saving…" : "Save draft"}</Text>
           </Pressable>
-          {isPassenger ? (
+          {isPassenger && linkedAssignmentId ? (
             <Pressable style={styles.secondary} onPress={saveToDriver} disabled={busy}>
               <Text style={styles.secondaryText}>Save journey to driver’s draft</Text>
             </Pressable>

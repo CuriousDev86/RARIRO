@@ -141,6 +141,18 @@ create table public.audit_log (
   created_at timestamptz not null default now()
 );
 
+create table public.notices (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  invoice_id uuid references public.invoices (id) on delete set null,
+  kind text not null check (kind in ('invoice_returned', 'invoice_exported')),
+  title text not null,
+  body text not null,
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index notices_user_created on public.notices (user_id, created_at desc);
+
 -- SECURITY DEFINER: must not go through profiles RLS (that policy calls is_admin()).
 create or replace function public.is_admin()
 returns boolean
@@ -164,6 +176,7 @@ alter table public.invoices enable row level security;
 alter table public.invoice_events enable row level security;
 alter table public.expenses enable row level security;
 alter table public.audit_log enable row level security;
+alter table public.notices enable row level security;
 
 -- PII: self or admin only. Field users never read another person's bank/car/phone.
 create policy profiles_select_self_or_admin on public.profiles
@@ -534,3 +547,34 @@ end;
 $$;
 
 grant execute on function public.copy_journey_to_partner_draft(uuid) to authenticated;
+
+create policy notices_select_own_or_admin on public.notices
+  for select using (user_id = auth.uid() or public.is_admin());
+create policy notices_insert_admin on public.notices
+  for insert with check (public.is_admin());
+create policy notices_update_own on public.notices
+  for update using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+create or replace function public.notices_owner_update_guard()
+returns trigger
+language plpgsql
+as $$
+begin
+  if not public.is_admin() then
+    NEW.user_id := OLD.user_id;
+    NEW.invoice_id := OLD.invoice_id;
+    NEW.kind := OLD.kind;
+    NEW.title := OLD.title;
+    NEW.body := OLD.body;
+    NEW.created_at := OLD.created_at;
+  end if;
+  return NEW;
+end;
+$$;
+
+create trigger notices_owner_update_guard
+  before update on public.notices
+  for each row execute function public.notices_owner_update_guard();
+
+grant select, insert, update on table public.notices to authenticated;

@@ -7,7 +7,7 @@ import { supabase } from "../lib/supabase";
 
 type Item = {
   invoiceId: string;
-  assignmentId: string;
+  openId: string;
   assignmentStatus: string;
   reference: string;
   route: string | null;
@@ -51,11 +51,11 @@ export default function BacklogScreen() {
     const statusById = Object.fromEntries((asg ?? []).map((a) => [a.id, a.status]));
     setItems(
       (invoices ?? [])
-        .filter((i) => i.assignment_id && ended.has(i.assignment_id))
+        .filter((i) => !i.assignment_id || ended.has(i.assignment_id))
         .map((i) => ({
           invoiceId: i.id,
-          assignmentId: i.assignment_id as string,
-          assignmentStatus: statusById[i.assignment_id as string] ?? "",
+          openId: (i.assignment_id as string | null) ?? i.id,
+          assignmentStatus: i.assignment_id ? (statusById[i.assignment_id] ?? "") : "custom",
           reference: i.trip_reference ?? "Trip",
           route: i.route,
           jobDate: i.job_date,
@@ -116,8 +116,8 @@ export default function BacklogScreen() {
     >
       <Text style={styles.title}>Invoice backlog</Text>
       <Text style={styles.sub}>
-        Reports still to finish after a job is no longer Live — including when your crewmate completed or forfeited.
-        Oldest first.
+        Reports still to finish after a job is no longer Live — including when your crewmate completed or forfeited —
+        and custom invoices you started yourself. Oldest first.
       </Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {items.length === 0 ? <Text style={styles.sub}>Nothing in the backlog.</Text> : null}
@@ -133,7 +133,7 @@ export default function BacklogScreen() {
           <Text style={styles.cardTitle}>{item.title || item.reference}</Text>
           <Text style={styles.cardBody}>{item.route ?? "No route"}</Text>
           {item.returnReason ? <Text style={styles.reason}>{item.returnReason}</Text> : null}
-          <Link href={`/invoice/${item.assignmentId}`} asChild>
+          <Link href={`/invoice/${item.openId}`} asChild>
             <Pressable style={styles.button}>
               <Text style={styles.buttonText}>Open transit report</Text>
             </Pressable>
@@ -143,6 +143,11 @@ export default function BacklogScreen() {
           </Pressable>
         </View>
       ))}
+      <Link href="/custom" asChild>
+        <Pressable style={styles.button}>
+          <Text style={styles.buttonText}>New custom invoice</Text>
+        </Pressable>
+      </Link>
       <Link href="/home" replace asChild>
         <Pressable style={styles.link}>
           <Text style={styles.linkText}>Your trips</Text>

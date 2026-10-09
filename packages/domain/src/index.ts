@@ -7,3 +7,4 @@ export * from "./trip";
 export * from "./profile";
 export * from "./invoice";
 export * from "./rules";
+export * from "./notice";

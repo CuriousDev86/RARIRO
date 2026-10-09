@@ -13,6 +13,7 @@ const tones: Record<string, string> = {
   invoice_accepted: "bg-[#173322] text-[#7dcca0]",
   exported: "bg-[#173322] text-[#7dcca0]",
   empty: "bg-[#2a2f38] text-[#8b9aab]",
+  custom: "bg-[#1c2838] text-[#8eb4e0]",
 };
 
 const labels: Record<string, string> = {
@@ -29,6 +30,7 @@ const labels: Record<string, string> = {
   returned: "Returned — needs update",
   invoice_accepted: "Accepted",
   exported: "Exported",
+  custom: "Custom",
 };
 
 export function StatusPill({ status, kind = "assignment" }: { status: string; kind?: "assignment" | "invoice" }) {
