@@ -1,5 +1,5 @@
 import { APP_NAME } from "@rariro/domain";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { supabase } from "../lib/supabase";
@@ -9,6 +9,12 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session) router.replace("/home");
+    });
+  }, []);
 
   async function onLogin() {
     setPending(true);

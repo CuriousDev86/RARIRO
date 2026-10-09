@@ -68,13 +68,13 @@ const fieldUser = { id: "user-1", accountRole: AccountRole.Field };
 const otherField = { id: "user-9", accountRole: AccountRole.Field };
 const admin = { id: "admin-1", accountRole: AccountRole.Admin };
 
-const acceptedAssignment: Assignment = {
+const liveAssignment: Assignment = {
   id: "asg-1",
   tripId: "trip-1",
   carId: "car-rear",
   userId: "user-1",
   tripRole: TripRole.Driver,
-  status: AssignmentStatus.Accepted,
+  status: AssignmentStatus.Live,
 };
 
 describe("accounts", () => {
@@ -98,12 +98,16 @@ describe("staff completeness", () => {
     expect(staffInvoiceComplete(invoice({ noExpenses: true, expenses: [] }), { requireMileagePhotos: true })).toBe(
       true,
     );
+    expect(
+      staffInvoiceComplete(invoice({ noExpenses: true, counterpartId: null }), { requireMileagePhotos: false }),
+    ).toBe(true);
   });
 
   it("does not require mileage photos on passenger invoices", () => {
     const passenger = invoice({
       ownerRole: TripRole.Passenger,
       ownerId: "user-2",
+      counterpartId: "user-1",
       events: [
         {
           id: "e1",
@@ -225,12 +229,12 @@ describe("review lifecycle", () => {
     expect(canForceExport(fieldUser, invoice({ origin: InvoiceOrigin.Admin }))).toBe(false);
   });
 
-  it("only lets field users create an invoice after they accepted the trip", () => {
-    expect(canCreateOwnInvoice(fieldUser, acceptedAssignment)).toBe(true);
+  it("only lets field users create an invoice on a live trip", () => {
+    expect(canCreateOwnInvoice(fieldUser, liveAssignment)).toBe(true);
     expect(
-      canCreateOwnInvoice(fieldUser, { ...acceptedAssignment, status: AssignmentStatus.PendingAccept }),
+      canCreateOwnInvoice(fieldUser, { ...liveAssignment, status: AssignmentStatus.Accepted }),
     ).toBe(false);
-    expect(canCreateOwnInvoice(admin, acceptedAssignment)).toBe(false);
+    expect(canCreateOwnInvoice(admin, liveAssignment)).toBe(false);
   });
 });
 

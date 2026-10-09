@@ -1,6 +1,8 @@
 "use client";
 
+import { formatJobDate } from "@rariro/domain";
 import { acceptInvoice, returnInvoice, type InvoiceListItem } from "@/app/actions/invoices";
+import { StatusPill } from "@/components/status-pill";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
@@ -29,25 +31,32 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
   }
 
   const inReview = invoices.filter((i) => i.status === "in_review");
-  const others = invoices.filter((i) => i.status !== "in_review");
+  const drafts = invoices.filter((i) => i.status === "draft");
+  const others = invoices.filter((i) => i.status !== "in_review" && i.status !== "draft");
 
   return (
     <div className="mt-8 space-y-8">
+      <button type="button" className="text-sm text-[#8b9aab] underline" onClick={() => router.refresh()}>
+        Refresh list
+      </button>
       {error ? <p className="text-sm text-[#c44b3c]">{error}</p> : null}
       <section>
         <h2 className="font-medium">In review</h2>
         {inReview.length === 0 ? (
-          <p className="mt-2 text-sm text-[#8b9aab]">Nothing waiting. Field users submit after they accept a trip.</p>
+          <p className="mt-2 text-sm text-[#8b9aab]">Nothing waiting for a decision. Reload this page after a field user submits.</p>
         ) : (
           <ul className="mt-4 space-y-4">
             {inReview.map((inv) => (
               <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5">
-                <p className="text-xs uppercase tracking-wide text-[#c44b3c]">{inv.owner_role}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill status={inv.status} kind="invoice" />
+                  <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
+                </div>
                 <p className="mt-1 font-medium">
-                  {inv.owner_name} · {inv.trip_reference ?? "No reference"}
+                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
                 </p>
                 <p className="mt-1 text-sm text-[#8b9aab]">
-                  {inv.route ?? "No route"}
+                  {inv.owner_name} · {inv.route ?? "No route"}
                   {inv.counterpart_name ? ` · with ${inv.counterpart_name}` : ""}
                 </p>
                 <div className="mt-4 flex flex-wrap items-start gap-3">
@@ -75,15 +84,39 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
           </ul>
         )}
       </section>
+      {drafts.length > 0 ? (
+        <section>
+          <h2 className="font-medium">Drafts (not submitted)</h2>
+          <ul className="mt-4 space-y-3">
+            {drafts.map((inv) => (
+              <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5 text-sm">
+                <div className="mb-1">
+                  <StatusPill status={inv.status} kind="invoice" />
+                </div>
+                <p className="font-medium">
+                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
+                </p>
+                <p className="mt-1 text-[#8b9aab]">
+                  {inv.owner_name} · {inv.owner_role} · {inv.route ?? "No route"}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {others.length > 0 ? (
         <section>
           <h2 className="font-medium">Returned / accepted</h2>
           <ul className="mt-4 space-y-3">
             {others.map((inv) => (
               <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5 text-sm">
+                <div className="mb-1">
+                  <StatusPill status={inv.status} kind="invoice" />
+                </div>
                 <p className="font-medium">
-                  {inv.owner_name} · {inv.trip_reference ?? "No reference"} · {inv.status.replace("_", " ")}
+                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
                 </p>
+                <p className="mt-1 text-[#8b9aab]">{inv.owner_name}</p>
                 {inv.return_reason ? <p className="mt-1 text-[#8b9aab]">{inv.return_reason}</p> : null}
               </li>
             ))}

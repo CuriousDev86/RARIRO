@@ -10,7 +10,7 @@
   "scripts": {
     "test": "npm run test -w @rariro/domain",
     "web": "npm run dev -w @rariro/web",
-    "mobile": "npm run start -w @rariro/mobile"
+    "mobile": "npm run start -w @rariro/mobile --"
   },
   "engines": {
     "node": ">=20"

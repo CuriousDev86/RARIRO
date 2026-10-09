@@ -1,4 +1,4 @@
-import { router } from "expo-router";
+import { Link, router } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { supabase } from "../lib/supabase";
@@ -41,8 +41,8 @@ export default function ProfileScreen() {
       .from("assignments")
       .select("trip_id, trip_role, status")
       .eq("user_id", uid)
-      .in("status", ["pending_accept", "accepted"]);
-    const live = asg?.[0];
+      .in("status", ["live", "accepted", "pending_accept"]);
+    const live = asg?.find((a) => a.status === "live") ?? asg?.[0];
     if (live) {
       const { data: trip } = await supabase
         .from("trips")
@@ -120,6 +120,16 @@ export default function ProfileScreen() {
       <Pressable style={styles.button} onPress={save}>
         <Text style={styles.buttonText}>Save</Text>
       </Pressable>
+      <Link href="/backlog" replace asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Invoice backlog</Text>
+        </Pressable>
+      </Link>
+      <Link href="/home" replace asChild>
+        <Pressable style={styles.link}>
+          <Text style={styles.linkText}>Your trips</Text>
+        </Pressable>
+      </Link>
       <Pressable style={styles.link} onPress={logout}>
         <Text style={styles.linkText}>Log out</Text>
       </Pressable>

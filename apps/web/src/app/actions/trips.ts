@@ -9,10 +9,12 @@ import {
   AssignmentStatus,
   CarPosition,
   TripStatus,
+  compareJobDate,
   canAssignUserToTrip,
   canCloseTripAsHistory,
+  canDiscardIncompleteTrip,
+  canRetractAssignment,
   defaultCarPosition,
-  hasActiveAssignment,
   isClosedHistoryTrip,
   type Assignment,
   type Trip,
@@ -33,7 +35,7 @@ export type TripListItem = {
     car_id: string;
     user_id: string;
     trip_role: "driver" | "passenger";
-    status: "pending_accept" | "accepted" | "released";
+    status: "pending_accept" | "accepted" | "live" | "completed" | "forfeited" | "released";
     full_name: string;
   }[];
 };
@@ -44,7 +46,7 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
     const { data: trips, error } = await supabase
       .from("trips")
       .select("id, reference, leg, job_date, route, status")
-      .order("created_at", { ascending: false });
+      .order("job_date", { ascending: true, nullsFirst: false });
     if (error) return { trips: [], error: error.message };
     const ids = (trips ?? []).map((t) => t.id);
     if (ids.length === 0) return { trips: [], error: null };
@@ -85,7 +87,8 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
         }))
         // Closed trips only stay visible if someone was actually assigned.
         // Unused / mistyped trips are listed only while still open so they can be deleted.
-        .filter((t) => isClosedHistoryTrip({ status: t.status }, t.assignments) || t.status !== "closed"),
+        .filter((t) => isClosedHistoryTrip({ status: t.status }, t.assignments) || t.status !== "closed")
+        .sort((a, b) => compareJobDate(a.job_date, b.job_date)),
       error: null,
     };
   } catch (e) {
@@ -136,31 +139,6 @@ export async function createTrip(form: {
     }
     if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
       return { ok: false, error: "Only field users can be put on a trip." };
-    }
-
-    const { data: existingRows } = await supabase
-      .from("assignments")
-      .select("id, trip_id, car_id, user_id, trip_role, status")
-      .in("user_id", crewIds);
-    const existing: Assignment[] = (existingRows ?? []).map((a) => ({
-      id: a.id,
-      tripId: a.trip_id,
-      carId: a.car_id,
-      userId: a.user_id,
-      tripRole: a.trip_role,
-      status: a.status,
-    }));
-    const tripIds = [...new Set(existing.map((a) => a.tripId))];
-    const tripsById: Record<string, { status: Trip["status"] }> = {};
-    if (tripIds.length) {
-      const { data: allTrips } = await supabase.from("trips").select("id, status").in("id", tripIds);
-      for (const t of allTrips ?? []) tripsById[t.id] = { status: t.status };
-    }
-    for (const userId of crewIds) {
-      if (hasActiveAssignment(userId, existing, tripsById)) {
-        const name = (people ?? []).find((p) => p.id === userId)?.full_name ?? "Someone";
-        return { ok: false, error: `${name} is already on a live trip. Close or finish that trip first.` };
-      }
     }
 
     const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
@@ -293,7 +271,7 @@ export async function assignSeat(form: {
     const { data: existingRows } = await supabase
       .from("assignments")
       .select("id, trip_id, car_id, user_id, trip_role, status")
-      .or(`user_id.eq.${form.userId},trip_id.eq.${form.tripId}`);
+      .eq("trip_id", form.tripId);
 
     const { data: person } = await supabase.from("profiles").select("id, account_role").eq("id", form.userId).single();
     if (!person) return { ok: false, error: "Person not found." };
@@ -321,14 +299,6 @@ export async function assignSeat(form: {
       status: a.status,
     }));
 
-    const tripsById: Record<string, { status: Trip["status"] }> = {};
-    const tripIds = [...new Set(existing.map((a) => a.tripId))];
-    if (tripIds.length) {
-      const { data: allTrips } = await supabase.from("trips").select("id, status").in("id", tripIds);
-      for (const t of allTrips ?? []) tripsById[t.id] = { status: t.status };
-    }
-    tripsById[trip.id] = { status: trip.status };
-
     const check = canAssignUserToTrip({
       actor: { id: user.id, accountRole: AccountRole.Admin },
       userId: form.userId,
@@ -336,7 +306,6 @@ export async function assignSeat(form: {
       trip,
       seat: { carId: form.carId, tripRole: form.tripRole },
       existing,
-      tripsById,
     });
     if (!check.ok) return { ok: false, error: check.reason };
 
@@ -373,13 +342,41 @@ export async function discardIncompleteTrip(tripId: string): Promise<{ ok: true 
   try {
     const { supabase } = await requireAdmin();
     const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
-    if (canCloseTripAsHistory(rows ?? []).ok) {
-      return { ok: false, error: "This trip was fully accepted. Close it as history instead of discarding." };
-    }
+    const check = canDiscardIncompleteTrip(rows ?? []);
+    if (!check.ok) return { ok: false, error: check.reason };
     await hardDeleteTrip(tripId);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not discard trip." };
+  }
+}
+
+/** Remove a seat that is not live. Live trips must be forfeited by the field user. */
+export async function retractAssignment(assignmentId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase, user } = await requireAdmin();
+    const { data: row } = await supabase
+      .from("assignments")
+      .select("id, trip_id, car_id, user_id, trip_role, status")
+      .eq("id", assignmentId)
+      .single();
+    if (!row) return { ok: false, error: "Assignment not found." };
+    const assignment: Assignment = {
+      id: row.id,
+      tripId: row.trip_id,
+      carId: row.car_id,
+      userId: row.user_id,
+      tripRole: row.trip_role,
+      status: row.status,
+    };
+    const check = canRetractAssignment({ id: user.id, accountRole: AccountRole.Admin }, assignment);
+    if (!check.ok) return { ok: false, error: check.reason };
+    await supabase.from("invoices").delete().eq("assignment_id", assignmentId);
+    const { error } = await supabase.from("assignments").delete().eq("id", assignmentId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not retract assignment." };
   }
 }
 

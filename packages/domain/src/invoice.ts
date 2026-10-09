@@ -108,7 +108,7 @@ export function displayStatus(status: InvoiceStatus): string {
     case InvoiceStatus.InReview:
       return "In review";
     case InvoiceStatus.Returned:
-      return "Returned";
+      return "Returned — needs update";
     case InvoiceStatus.Accepted:
       return "Accepted";
     case InvoiceStatus.Draft:

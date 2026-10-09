@@ -13,9 +13,6 @@
     "android": {
       "package": "com.rariro.ops"
     },
-    "plugins": ["expo-router", "expo-secure-store"],
-    "experiments": {
-      "typedRoutes": true
-    }
+    "plugins": ["expo-router", "expo-status-bar"]
   }
 }

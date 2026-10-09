@@ -1,7 +1,7 @@
 import { DEFAULT_TRANSIT_EVENTS } from "@rariro/domain";
 import { supabase } from "./supabase";
 
-/** One draft invoice per accepted assignment. Safe to call more than once. */
+/** One draft invoice per live assignment. Safe to call more than once. */
 export async function ensureDraftInvoice(assignmentId: string, userId: string): Promise<{ invoiceId: string } | { error: string }> {
   const { data: existing } = await supabase
     .from("invoices")
@@ -32,8 +32,8 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
     .eq("id", assignmentId)
     .eq("user_id", userId)
     .single();
-  if (asgError || !asg || asg.status !== "accepted") {
-    return { error: asgError?.message ?? "Accept the trip before filing an invoice." };
+  if (asgError || !asg || asg.status !== "live") {
+    return { error: asgError?.message ?? "Start the trip before filing an invoice." };
   }
 
   const [{ data: trip }, { data: car }, { data: profile }, { data: others }] = await Promise.all([

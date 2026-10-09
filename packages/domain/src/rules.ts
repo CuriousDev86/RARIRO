@@ -44,7 +44,7 @@ export function staffInvoiceComplete(
   options: { requireMileagePhotos: boolean },
 ): boolean {
   if (!hasExpenseSection(invoice)) return false;
-  if (!invoice.counterpartId) return false;
+  if (invoice.counterpartId && invoice.counterpartId === invoice.ownerId) return false;
   return driverEventsComplete(invoice, options) && passengerEventsComplete(invoice);
 }
 

@@ -1,6 +1,8 @@
 "use client";
 
-import { assignSeat, closeTrip, createTrip, deleteUnusedTrip, discardIncompleteTrip, type TripListItem } from "@/app/actions/trips";
+import { assignmentOccupiesSeat, canCloseTripAsHistory, canDiscardIncompleteTrip, formatJobDate } from "@rariro/domain";
+import { StatusPill } from "@/components/status-pill";
+import { assignSeat, closeTrip, createTrip, deleteUnusedTrip, discardIncompleteTrip, retractAssignment, type TripListItem } from "@/app/actions/trips";
 import type { PersonRow } from "@/app/actions/people";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -203,15 +205,14 @@ export function TripOps({
         <article key={trip.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-xs uppercase tracking-wide text-[#c44b3c]">Leg {trip.leg}</p>
+              <p className="text-xs uppercase tracking-wide text-[#c44b3c]">{formatJobDate(trip.job_date)} · Leg {trip.leg}</p>
               <h2 className="text-lg font-medium">{trip.reference}</h2>
-              <p className="text-sm text-[#8b9aab]">
-                {trip.route ?? "No route"} · {trip.job_date ?? "No date"} · {trip.status}
-              </p>
+              <p className="mt-1 text-sm text-[#8b9aab]">{trip.route ?? "No route"}</p>
+              <div className="mt-2">
+                <StatusPill status={trip.status} />
+              </div>
             </div>
-            {trip.status !== "closed" &&
-            trip.assignments.length > 0 &&
-            trip.assignments.every((a) => a.status === "accepted") ? (
+            {trip.status !== "closed" && canCloseTripAsHistory(trip.assignments).ok ? (
               <button
                 type="button"
                 className="text-sm text-[#8b9aab] underline"
@@ -226,7 +227,7 @@ export function TripOps({
             ) : null}
             {trip.status !== "closed" &&
             trip.assignments.length > 0 &&
-            !trip.assignments.every((a) => a.status === "accepted") ? (
+            canDiscardIncompleteTrip(trip.assignments).ok ? (
               <button
                 type="button"
                 className="text-sm text-[#c44b3c] underline"
@@ -260,24 +261,44 @@ export function TripOps({
               .sort((a, b) => (a.position === "lead" ? -1 : 1))
               .map((car) => {
                 const seats = trip.assignments.filter((a) => a.car_id === car.id);
-                const driver = seats.find((s) => s.trip_role === "driver");
+                const occupying = seats.filter((s) => assignmentOccupiesSeat(s.status));
+                const driver = occupying.find((s) => s.trip_role === "driver");
                 const driverPerson = driver ? personById(fieldOptions, driver.user_id) : undefined;
                 return (
                   <div key={car.id} className="rounded-lg border border-[#243041] p-3">
                     <p className="font-medium capitalize">{car.position} car</p>
                     <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "—"}</p>
                     <DriverDetails person={driverPerson} />
-                    <ul className="mt-2 text-sm">
+                    <ul className="mt-2 space-y-1 text-sm">
                       {seats.map((s) => (
-                        <li key={s.id}>
-                          {s.trip_role}: {s.full_name} ({s.status.replace("_", " ")})
+                        <li key={s.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex flex-wrap items-center gap-2">
+                            {s.trip_role}: {s.full_name} <StatusPill status={s.status} />
+                          </span>
+                          {trip.status !== "closed" && (s.status === "pending_accept" || s.status === "accepted") ? (
+                            <button
+                              type="button"
+                              className="text-xs text-[#c44b3c] underline"
+                              onClick={async () => {
+                                const result = await retractAssignment(s.id);
+                                if (!result.ok) setError(result.error);
+                                else router.refresh();
+                              }}
+                            >
+                              Retract
+                            </button>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
-                    {trip.status !== "closed" && seats.length < 2 ? (
+                    {trip.status !== "closed" && occupying.length < 2 ? (
                       <form className="mt-3 flex flex-col gap-2" onSubmit={(e) => onAssign(e, trip.id)}>
                         <input type="hidden" name="carId" value={car.id} />
-                        <p className="text-sm text-[#8b9aab]">This car is missing a {seats.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}.</p>
+                        <p className="text-sm text-[#c44b3c]">
+                          {seats.some((s) => s.status === "forfeited")
+                            ? `Someone forfeited. Assign a replacement ${occupying.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}.`
+                            : `This car still needs a ${occupying.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}.`}
+                        </p>
                         <select name="userId" required className="rounded border border-[#243041] bg-[#0c1117] px-2 py-1 text-sm">
                           <option value="">Select person…</option>
                           {fieldOptions.map((u) => (
@@ -288,14 +309,14 @@ export function TripOps({
                         </select>
                         <select
                           name="tripRole"
-                          defaultValue={seats.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}
+                          defaultValue={occupying.some((s) => s.trip_role === "driver") ? "passenger" : "driver"}
                           className="rounded border border-[#243041] bg-[#0c1117] px-2 py-1 text-sm"
                         >
                           <option value="driver">Driver</option>
                           <option value="passenger">Passenger</option>
                         </select>
                         <button type="submit" className="rounded bg-[#243041] py-1 text-sm">
-                          Fill empty seat
+                          {seats.some((s) => s.status === "forfeited") ? "Assign replacement" : "Fill empty seat"}
                         </button>
                       </form>
                     ) : null}

@@ -1,7 +1,7 @@
 "use server";
 
 /** Admin review queue for staff-origin transit reports (accept or return). */
-import { AccountRole, InvoiceOrigin, InvoiceStatus, canAcceptInvoice, canReturnInvoice } from "@rariro/domain";
+import { AccountRole, InvoiceOrigin, InvoiceStatus, canAcceptInvoice, canReturnInvoice, compareJobDate } from "@rariro/domain";
 import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
 
@@ -25,10 +25,10 @@ export async function listWorkingInvoices(): Promise<{ invoices: InvoiceListItem
       .from("invoices")
       .select("id, origin, status, owner_name, owner_role, counterpart_name, trip_reference, route, job_date, return_reason")
       .eq("origin", InvoiceOrigin.Staff)
-      .in("status", [InvoiceStatus.InReview, InvoiceStatus.Returned, InvoiceStatus.Accepted])
-      .order("created_at", { ascending: false });
+      .in("status", [InvoiceStatus.Draft, InvoiceStatus.InReview, InvoiceStatus.Returned, InvoiceStatus.Accepted])
+      .order("job_date", { ascending: true, nullsFirst: false });
     if (error) return { invoices: [], error: error.message };
-    return { invoices: data ?? [], error: null };
+    return { invoices: [...(data ?? [])].sort((a, b) => compareJobDate(a.job_date, b.job_date)), error: null };
   } catch (e) {
     return { invoices: [], error: e instanceof Error ? e.message : "Failed to load invoices." };
   }

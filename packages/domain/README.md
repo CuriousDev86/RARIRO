@@ -9,7 +9,7 @@ npm test
 | File | Meaning |
 | --- | --- |
 | `src/roles.ts` | `admin` / `field` accounts vs `driver` / `passenger` seats |
-| `src/trip.ts` | Reference + leg, lead/rear cars, accept, close-as-history |
+| `src/trip.ts` | Reference + leg, cars, accept / pending / live / forfeit / retract |
 | `src/profile.ts` | Who may read contact, personal car, bank |
 | `src/invoice.ts` | Transit report shape, default event labels, snapshot for resubmit |
 | `src/rules.ts` | Completeness and permission checks used at submit/review/export |

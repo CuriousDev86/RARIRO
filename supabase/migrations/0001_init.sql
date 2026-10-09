@@ -10,7 +10,7 @@ create type public.account_role as enum ('admin', 'field');
 create type public.trip_role as enum ('driver', 'passenger');
 create type public.car_position as enum ('lead', 'rear');
 create type public.trip_status as enum ('draft', 'open', 'closed');
-create type public.assignment_status as enum ('pending_accept', 'accepted', 'released');
+create type public.assignment_status as enum ('pending_accept', 'accepted', 'live', 'completed', 'forfeited', 'released');
 create type public.invoice_origin as enum ('staff', 'admin');
 create type public.invoice_status as enum ('draft', 'in_review', 'returned', 'accepted', 'exported');
 create type public.export_kind as enum ('standard', 'forced');
@@ -68,10 +68,14 @@ create table public.assignments (
   user_id uuid not null references public.profiles (id),
   trip_role public.trip_role not null,
   status public.assignment_status not null default 'pending_accept',
-  created_at timestamptz not null default now(),
-  unique (trip_id, car_id, trip_role),
-  unique (trip_id, user_id)
+  created_at timestamptz not null default now()
 );
+
+-- Forfeited / retracted rows stay for history but free the seat.
+create unique index assignments_open_seat on public.assignments (trip_id, car_id, trip_role)
+  where status in ('pending_accept', 'accepted', 'live', 'completed');
+create unique index assignments_open_person on public.assignments (trip_id, user_id)
+  where status in ('pending_accept', 'accepted', 'live', 'completed');
 
 create table public.invoices (
   id uuid primary key default gen_random_uuid(),
@@ -134,10 +138,13 @@ create table public.audit_log (
   created_at timestamptz not null default now()
 );
 
+-- SECURITY DEFINER: must not go through profiles RLS (that policy calls is_admin()).
 create or replace function public.is_admin()
 returns boolean
 language sql
 stable
+security definer
+set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
@@ -220,7 +227,7 @@ create policy assignments_admin_all on public.assignments
 create policy assignments_self_read on public.assignments
   for select using (user_id = auth.uid() or public.is_admin());
 
--- Accept: field user may only flip pending_accept -> accepted on their own row.
+-- Field user: accept, start (one live), or forfeit live. Admin retracts via delete.
 create policy assignments_self_accept on public.assignments
   for update using (user_id = auth.uid())
   with check (user_id = auth.uid());
@@ -243,6 +250,21 @@ begin
     raise exception 'cannot change assignment details';
   end if;
   if OLD.status = 'pending_accept' and NEW.status = 'accepted' then
+    return NEW;
+  end if;
+  if OLD.status = 'accepted' and NEW.status = 'live' then
+    if exists (
+      select 1 from public.assignments
+      where user_id = NEW.user_id and status = 'live' and id is distinct from NEW.id
+    ) then
+      raise exception 'already on a live trip';
+    end if;
+    return NEW;
+  end if;
+  if OLD.status = 'live' and NEW.status = 'completed' then
+    return NEW;
+  end if;
+  if OLD.status = 'live' and NEW.status = 'forfeited' then
     return NEW;
   end if;
   raise exception 'invalid assignment update';
