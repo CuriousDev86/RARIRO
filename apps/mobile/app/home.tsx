@@ -1,4 +1,4 @@
-import { AssignmentStatus, compareJobDate, formatJobDate } from "@rariro/domain";
+import { AssignmentStatus, LiveOrigin, carCrewReadyToStart, compareJobThenLeg, formatJobDate } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -13,6 +13,8 @@ type Row = {
   status: string;
   car_id: string;
   invoiceStatus: string | null;
+  liveOrigin: string | null;
+  crewReady: boolean;
   trips: {
     id: string;
     reference: string;
@@ -43,7 +45,7 @@ export default function HomeScreen() {
     }
     const { data, error: qError } = await supabase
       .from("assignments")
-      .select("id, trip_id, trip_role, status, car_id")
+      .select("id, trip_id, trip_role, status, car_id, live_origin")
       .eq("user_id", session.session.user.id)
       .in("status", [AssignmentStatus.PendingAccept, AssignmentStatus.Accepted, AssignmentStatus.Live]);
     if (qError) {
@@ -66,7 +68,23 @@ export default function HomeScreen() {
     const { data: invoices } = ids.length
       ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
       : { data: [] as { assignment_id: string; status: string }[] };
-    const invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
+    let invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
+    const uid = session.session.user.id;
+    const carIds = [...new Set(list.map((r) => r.car_id))];
+    const { data: crew } = carIds.length
+      ? await supabase.from("assignments").select("id, trip_id, car_id, status").in("car_id", carIds)
+      : { data: [] as { id: string; trip_id: string; car_id: string; status: string }[] };
+    const crewMapped = (crew ?? []).map((c) => ({
+      tripId: c.trip_id,
+      carId: c.car_id,
+      status: c.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus],
+    }));
+    for (const r of list) {
+      if (r.status === AssignmentStatus.Live && !invoiceByAsg[r.id]) {
+        const draft = await ensureDraftInvoice(r.id, uid);
+        if (!("error" in draft)) invoiceByAsg = { ...invoiceByAsg, [r.id]: "draft" };
+      }
+    }
     setRows(
       list
         .map((r) => ({
@@ -76,11 +94,16 @@ export default function HomeScreen() {
           status: r.status,
           car_id: r.car_id,
           invoiceStatus: invoiceByAsg[r.id] ?? null,
+          liveOrigin: r.live_origin ?? LiveOrigin.Self,
+          crewReady: carCrewReadyToStart({ tripId: r.trip_id, carId: r.car_id }, crewMapped),
           trips: tripById[r.trip_id] ?? null,
         }))
         .sort((a, b) => {
-          const byDate = compareJobDate(a.trips?.job_date, b.trips?.job_date);
-          if (byDate !== 0) return byDate;
+          const byDateLeg = compareJobThenLeg(
+            { jobDate: a.trips?.job_date, leg: a.trips?.leg },
+            { jobDate: b.trips?.job_date, leg: b.trips?.leg },
+          );
+          if (byDateLeg !== 0) return byDateLeg;
           return rank(a.status) - rank(b.status);
         }),
     );
@@ -89,6 +112,24 @@ export default function HomeScreen() {
   useFocusEffect(
     useCallback(() => {
       void load();
+      let channel: ReturnType<typeof supabase.channel> | null = null;
+      void supabase.auth.getSession().then(({ data }) => {
+        const uid = data.session?.user.id;
+        if (!uid) return;
+        channel = supabase
+          .channel(`assignments-${uid}`)
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "assignments", filter: `user_id=eq.${uid}` },
+            () => {
+              void load();
+            },
+          )
+          .subscribe();
+      });
+      return () => {
+        if (channel) void supabase.removeChannel(channel);
+      };
     }, [load]),
   );
 
@@ -99,6 +140,10 @@ export default function HomeScreen() {
   }
 
   const hasLive = useMemo(() => rows.some((r) => r.status === AssignmentStatus.Live), [rows]);
+  const crewLive = useMemo(
+    () => rows.find((r) => r.status === AssignmentStatus.Live && r.liveOrigin === LiveOrigin.Crew),
+    [rows],
+  );
 
   async function accept(id: string) {
     setError(null);
@@ -164,9 +209,18 @@ export default function HomeScreen() {
     >
       <Text style={styles.title}>Your trips</Text>
       <Text style={styles.sub}>
-        Accept, start one live job, send the report, then Complete. Returned reports on finished jobs are in Invoice
-        backlog.
+        Both people in the car must accept before anyone can start. Either of you can start, forfeit, or
+        complete — that ends the job for both. Unsent reports go to Invoice backlog.
       </Text>
+      {crewLive ? (
+        <Pressable style={styles.banner} onPress={() => router.push(`/invoice/${crewLive.id}`)}>
+          <Text style={styles.bannerTitle}>Your crew started this job</Text>
+          <Text style={styles.bannerBody}>
+            {formatJobDate(crewLive.trips?.job_date)} · {crewLive.trips?.reference ?? "Trip"} is Live. Open your
+            transit report.
+          </Text>
+        </Pressable>
+      ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {rows.length === 0 ? <Text style={styles.sub}>No assignments yet.</Text> : null}
       {rows.map((row) => {
@@ -191,11 +245,17 @@ export default function HomeScreen() {
             ) : null}
             {row.status === AssignmentStatus.Accepted ? (
               <Pressable
-                style={[styles.button, hasLive ? styles.buttonMuted : null]}
+                style={[styles.button, hasLive || !row.crewReady ? styles.buttonMuted : null]}
                 onPress={() => start(row.id)}
-                disabled={hasLive}
+                disabled={hasLive || !row.crewReady}
               >
-                <Text style={styles.buttonText}>{hasLive ? "Start after live trip ends" : "Start trip"}</Text>
+                <Text style={styles.buttonText}>
+                  {hasLive
+                    ? "Start after live trip ends"
+                    : row.crewReady
+                      ? "Start trip"
+                      : "Waiting for crew to accept"}
+                </Text>
               </Pressable>
             ) : null}
             {row.status === AssignmentStatus.Live ? (
@@ -207,11 +267,9 @@ export default function HomeScreen() {
                     </Text>
                   </Pressable>
                 </Link>
-                {row.invoiceStatus === "in_review" || row.invoiceStatus === "accepted" ? (
-                  <Pressable style={styles.button} onPress={() => completeJob(row.id)}>
-                    <Text style={styles.buttonText}>Complete job</Text>
-                  </Pressable>
-                ) : null}
+                <Pressable style={styles.button} onPress={() => completeJob(row.id)}>
+                  <Text style={styles.buttonText}>Complete job</Text>
+                </Pressable>
                 <Pressable style={styles.secondary} onPress={() => forfeit(row.id)}>
                   <Text style={styles.secondaryText}>Forfeit live trip</Text>
                 </Pressable>
@@ -227,7 +285,7 @@ export default function HomeScreen() {
       </Link>
       <Link href="/history" replace asChild>
         <Pressable style={styles.link}>
-          <Text style={styles.linkText}>Export history</Text>
+          <Text style={styles.linkText}>Trip history</Text>
         </Pressable>
       </Link>
       <Link href="/profile" replace asChild>
@@ -243,6 +301,16 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, padding: 24, backgroundColor: "#0c1117" },
   title: { color: "#e8eef4", fontSize: 28, fontWeight: "600", marginTop: 48 },
   sub: { color: "#8b9aab", marginTop: 8, marginBottom: 16, lineHeight: 20 },
+  banner: {
+    borderWidth: 1,
+    borderColor: "#2a5a40",
+    backgroundColor: "#173322",
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 16,
+  },
+  bannerTitle: { color: "#7dcca0", fontWeight: "700", fontSize: 15 },
+  bannerBody: { color: "#c5e6d2", marginTop: 6, lineHeight: 20 },
   error: { color: "#c44b3c", marginBottom: 12 },
   card: { borderWidth: 1, borderColor: "#243041", backgroundColor: "#151c24", borderRadius: 12, padding: 16, marginBottom: 12 },
   badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },

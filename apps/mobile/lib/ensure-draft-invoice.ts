@@ -1,4 +1,4 @@
-import { DEFAULT_TRANSIT_EVENTS } from "@rariro/domain";
+import { DEFAULT_TRANSIT_EVENTS, defaultInvoiceTitle } from "@rariro/domain";
 import { supabase } from "./supabase";
 
 /** One draft invoice per live assignment. Safe to call more than once. */
@@ -32,7 +32,7 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
     .eq("id", assignmentId)
     .eq("user_id", userId)
     .single();
-  if (asgError || !asg || asg.status !== "live") {
+  if (asgError || !asg || !["live", "completed", "forfeited"].includes(asg.status)) {
     return { error: asgError?.message ?? "Start the trip before filing an invoice." };
   }
 
@@ -73,6 +73,12 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
       trip_reference: trip.reference,
       route: trip.route,
       job_date: trip.job_date,
+      title: defaultInvoiceTitle({
+        jobDate: trip.job_date,
+        leg: trip.leg,
+        reference: trip.reference,
+        route: trip.route,
+      }),
       no_expenses: false,
       created_by: userId,
     })

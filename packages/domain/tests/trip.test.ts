@@ -5,7 +5,10 @@ import {
   CarPosition,
   TripRole,
   TripStatus,
+  canPullCounterpartEnd,
+  compareHistoryNewestFirst,
   compareJobDate,
+  compareJobThenLeg,
   formatJobDate,
   canAcceptAssignment,
   canAssignUserToTrip,
@@ -15,7 +18,10 @@ import {
   canCompleteAssignment,
   canForfeitAssignment,
   canRetractAssignment,
+  canPullCounterpartLive,
   canStartAssignment,
+  shouldGoLiveOnAccept,
+  carJobStatus,
   carTitlesOnReport,
   crewFullyAccepted,
   defaultCarPosition,
@@ -72,6 +78,9 @@ describe("job dates", () => {
     expect(formatJobDate("2026-10-09")).toBe("09/10/2026");
     expect(compareJobDate("2026-10-01", "2026-10-09")).toBeLessThan(0);
     expect(compareJobDate(null, "2026-10-09")).toBeGreaterThan(0);
+    expect(compareJobThenLeg({ jobDate: "2026-10-09", leg: 2 }, { jobDate: "2026-10-09", leg: 1 })).toBeGreaterThan(0);
+    expect(compareJobThenLeg({ jobDate: "2026-10-01", leg: 2 }, { jobDate: "2026-10-09", leg: 1 })).toBeLessThan(0);
+    expect(compareHistoryNewestFirst({ jobDate: "2026-10-09", leg: 1 }, { jobDate: "2026-10-01", leg: 2 })).toBeLessThan(0);
   });
 });
 
@@ -125,10 +134,43 @@ describe("assignments", () => {
     expect(canAcceptAssignment({ id: "user-2", accountRole: AccountRole.Field }, pending).ok).toBe(false);
   });
 
+  it("pulls the accepted same-car crewmate live, and on accept if they are already live", () => {
+    const starter = seat({ id: "drv", status: AssignmentStatus.Live, tripRole: TripRole.Driver });
+    const crew = seat({
+      id: "psg",
+      userId: "user-2",
+      tripRole: TripRole.Passenger,
+      status: AssignmentStatus.Accepted,
+    });
+    expect(canPullCounterpartLive(starter, crew, false)).toBe(true);
+    expect(canPullCounterpartLive(starter, crew, true)).toBe(false);
+    expect(canPullCounterpartLive(starter, { ...crew, carId: "lead" }, false)).toBe(false);
+    expect(canPullCounterpartLive({ ...starter, status: AssignmentStatus.Accepted }, crew, false)).toBe(false);
+    expect(shouldGoLiveOnAccept(crew, starter, false)).toBe(true);
+    expect(shouldGoLiveOnAccept(crew, starter, true)).toBe(false);
+    expect(shouldGoLiveOnAccept(crew, { ...starter, status: AssignmentStatus.Accepted }, false)).toBe(false);
+    const ended = { ...starter, status: AssignmentStatus.Completed };
+    const liveCrew = { ...crew, status: AssignmentStatus.Live };
+    expect(canPullCounterpartEnd(ended, liveCrew, AssignmentStatus.Completed)).toBe(true);
+    expect(canPullCounterpartEnd({ ...starter, status: AssignmentStatus.Forfeited }, liveCrew, AssignmentStatus.Forfeited)).toBe(
+      true,
+    );
+    expect(canPullCounterpartEnd(ended, { ...liveCrew, status: AssignmentStatus.Accepted }, AssignmentStatus.Completed)).toBe(
+      false,
+    );
+  });
+
   it("starts an accepted trip only when nothing else is live", () => {
     const pendingStart = seat({ status: AssignmentStatus.Accepted });
     const tripsById = { "trip-1": twoCarTrip };
     expect(canStartAssignment(field, pendingStart, [pendingStart], tripsById).ok).toBe(true);
+    const waitingCrew = seat({
+      id: "psg",
+      userId: "user-2",
+      tripRole: TripRole.Passenger,
+      status: AssignmentStatus.PendingAccept,
+    });
+    expect(canStartAssignment(field, pendingStart, [pendingStart, waitingCrew], tripsById).ok).toBe(false);
     expect(canStartAssignment(field, seat(), [seat()], tripsById).ok).toBe(false);
     const live = seat({ id: "live", tripId: "trip-1", status: AssignmentStatus.Live });
     const other = seat({ id: "next", tripId: "trip-2", status: AssignmentStatus.Accepted });
@@ -149,17 +191,37 @@ describe("assignments", () => {
     expect(canRetractAssignment(field, queued).ok).toBe(false);
   });
 
-  it("completes a live job only after the report has been sent", () => {
+  it("completes a live job without waiting for the report", () => {
     const live = seat({ status: AssignmentStatus.Live });
     expect(canCompleteAssignment(field, live, "in_review").ok).toBe(true);
-    expect(canCompleteAssignment(field, live, "draft").ok).toBe(false);
+    expect(canCompleteAssignment(field, live, "draft").ok).toBe(true);
     expect(canCompleteAssignment(field, seat({ status: AssignmentStatus.Accepted }), "in_review").ok).toBe(false);
   });
 
-  it("only allows filing a report on a live assignment", () => {
+  it("allows filing a report on live, completed, or forfeited assignments", () => {
     expect(canFileInvoiceOnTrip(field, seat({ status: AssignmentStatus.Live }))).toBe(true);
+    expect(canFileInvoiceOnTrip(field, seat({ status: AssignmentStatus.Completed }))).toBe(true);
     expect(canFileInvoiceOnTrip(field, seat({ status: AssignmentStatus.Accepted }))).toBe(false);
     expect(canFileInvoiceOnTrip(field, seat())).toBe(false);
+    expect(canFileInvoiceOnTrip(field, seat({ status: AssignmentStatus.Forfeited }))).toBe(true);
+  });
+});
+
+describe("car job status", () => {
+  it("treats the car as one job", () => {
+    expect(carJobStatus([seat({ status: AssignmentStatus.PendingAccept })])).toBe(AssignmentStatus.PendingAccept);
+    expect(
+      carJobStatus([
+        seat({ status: AssignmentStatus.Accepted }),
+        seat({ id: "b", userId: "user-2", tripRole: TripRole.Passenger, status: AssignmentStatus.Accepted }),
+      ]),
+    ).toBe(AssignmentStatus.Accepted);
+    expect(
+      carJobStatus([
+        seat({ status: AssignmentStatus.Live }),
+        seat({ id: "b", userId: "user-2", tripRole: TripRole.Passenger, status: AssignmentStatus.Live }),
+      ]),
+    ).toBe(AssignmentStatus.Live);
   });
 });
 

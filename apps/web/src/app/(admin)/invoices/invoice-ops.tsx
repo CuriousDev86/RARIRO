@@ -2,13 +2,60 @@
 
 import { formatJobDate } from "@rariro/domain";
 import { acceptInvoice, returnInvoice, type InvoiceListItem } from "@/app/actions/invoices";
+import { InvoiceBody } from "@/components/invoice-body";
 import { StatusPill } from "@/components/status-pill";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+
+function invoiceLabel(inv: InvoiceListItem) {
+  return inv.title ?? `${formatJobDate(inv.job_date)} · ${inv.trip_reference ?? "No reference"}`;
+}
+
+function InvoiceBanner({
+  inv,
+  open,
+  onToggle,
+  summary,
+  children,
+}: {
+  inv: InvoiceListItem;
+  open: boolean;
+  onToggle: () => void;
+  summary?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <li className="rounded-xl border border-[#243041] bg-[#151c24]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill status={inv.status} kind="invoice" />
+            <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
+          </div>
+          <p className="mt-1 font-medium">{invoiceLabel(inv)}</p>
+          {summary}
+        </div>
+        <button
+          type="button"
+          className="shrink-0 rounded-lg border border-[#243041] px-3 py-2 text-sm"
+          onClick={onToggle}
+        >
+          {open ? "Hide report" : "View report"}
+        </button>
+      </div>
+      {open ? <div className="border-t border-[#243041] px-5 py-4">{children}</div> : null}
+    </li>
+  );
+}
 
 export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const [openIds, setOpenIds] = useState<string[]>([]);
+
+  function toggle(id: string) {
+    setOpenIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+  }
 
   async function onAccept(id: string) {
     setError(null);
@@ -45,20 +92,21 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
         {inReview.length === 0 ? (
           <p className="mt-2 text-sm text-[#8b9aab]">Nothing waiting for a decision. Reload this page after a field user submits.</p>
         ) : (
-          <ul className="mt-4 space-y-4">
+          <ul className="mt-4 space-y-3">
             {inReview.map((inv) => (
-              <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusPill status={inv.status} kind="invoice" />
-                  <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
-                </div>
-                <p className="mt-1 font-medium">
-                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
-                </p>
-                <p className="mt-1 text-sm text-[#8b9aab]">
-                  {inv.owner_name} · {inv.route ?? "No route"}
-                  {inv.counterpart_name ? ` · with ${inv.counterpart_name}` : ""}
-                </p>
+              <InvoiceBanner
+                key={inv.id}
+                inv={inv}
+                open={openIds.includes(inv.id)}
+                onToggle={() => toggle(inv.id)}
+                summary={
+                  <p className="mt-1 text-sm text-[#8b9aab]">
+                    {inv.owner_name}
+                    {inv.counterpart_name ? ` · with ${inv.counterpart_name}` : ""}
+                  </p>
+                }
+              >
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} />
                 <div className="mt-4 flex flex-wrap items-start gap-3">
                   <button
                     type="button"
@@ -79,46 +127,49 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
                     </button>
                   </form>
                 </div>
-              </li>
+              </InvoiceBanner>
             ))}
           </ul>
         )}
       </section>
-      {drafts.length > 0 ? (
-        <section>
-          <h2 className="font-medium">Drafts (not submitted)</h2>
-          <ul className="mt-4 space-y-3">
-            {drafts.map((inv) => (
-              <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5 text-sm">
-                <div className="mb-1">
-                  <StatusPill status={inv.status} kind="invoice" />
-                </div>
-                <p className="font-medium">
-                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
-                </p>
-                <p className="mt-1 text-[#8b9aab]">
-                  {inv.owner_name} · {inv.owner_role} · {inv.route ?? "No route"}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
       {others.length > 0 ? (
         <section>
           <h2 className="font-medium">Returned / accepted</h2>
           <ul className="mt-4 space-y-3">
             {others.map((inv) => (
-              <li key={inv.id} className="rounded-xl border border-[#243041] bg-[#151c24] p-5 text-sm">
-                <div className="mb-1">
-                  <StatusPill status={inv.status} kind="invoice" />
-                </div>
-                <p className="font-medium">
-                  {formatJobDate(inv.job_date)} · {inv.trip_reference ?? "No reference"}
-                </p>
-                <p className="mt-1 text-[#8b9aab]">{inv.owner_name}</p>
-                {inv.return_reason ? <p className="mt-1 text-[#8b9aab]">{inv.return_reason}</p> : null}
-              </li>
+              <InvoiceBanner
+                key={inv.id}
+                inv={inv}
+                open={openIds.includes(inv.id)}
+                onToggle={() => toggle(inv.id)}
+                summary={
+                  <p className="mt-1 text-sm text-[#8b9aab]">
+                    {inv.owner_name}
+                    {inv.return_reason ? ` · ${inv.return_reason}` : ""}
+                  </p>
+                }
+              >
+                {inv.return_reason ? <p className="mb-3 text-sm text-[#f0a090]">{inv.return_reason}</p> : null}
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} />
+              </InvoiceBanner>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {drafts.length > 0 ? (
+        <section>
+          <h2 className="font-medium">Drafts (not submitted)</h2>
+          <ul className="mt-4 space-y-3">
+            {drafts.map((inv) => (
+              <InvoiceBanner
+                key={inv.id}
+                inv={inv}
+                open={openIds.includes(inv.id)}
+                onToggle={() => toggle(inv.id)}
+                summary={<p className="mt-1 text-sm text-[#8b9aab]">{inv.owner_name}</p>}
+              >
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} />
+              </InvoiceBanner>
             ))}
           </ul>
         </section>

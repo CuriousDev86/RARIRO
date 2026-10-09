@@ -12,6 +12,7 @@ const tones: Record<string, string> = {
   returned: "bg-[#3a1c18] text-[#f0a090]",
   invoice_accepted: "bg-[#173322] text-[#7dcca0]",
   exported: "bg-[#173322] text-[#7dcca0]",
+  empty: "bg-[#2a2f38] text-[#8b9aab]",
 };
 
 const labels: Record<string, string> = {

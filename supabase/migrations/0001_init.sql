@@ -68,6 +68,7 @@ create table public.assignments (
   user_id uuid not null references public.profiles (id),
   trip_role public.trip_role not null,
   status public.assignment_status not null default 'pending_accept',
+  live_origin text not null default 'self' check (live_origin in ('self', 'crew')),
   created_at timestamptz not null default now()
 );
 
@@ -94,6 +95,8 @@ create table public.invoices (
   trip_reference text,
   route text,
   job_date date,
+  title text,
+  backlog_dismissed_at timestamptz,
   no_expenses boolean not null default false,
   last_submitted_snapshot jsonb,
   return_reason text,
@@ -237,11 +240,14 @@ returns trigger
 language plpgsql
 as $$
 begin
-  if public.is_admin() then
+  if auth.uid() is null or public.is_admin() then
     return NEW;
   end if;
-  if OLD.user_id is distinct from auth.uid() then
+  if OLD.user_id is distinct from auth.uid() and current_setting('rariro.crew_pull', true) is distinct from '1' then
     raise exception 'not allowed';
+  end if;
+  if OLD.status is not distinct from NEW.status then
+    return NEW;
   end if;
   if NEW.user_id is distinct from OLD.user_id
     or NEW.trip_id is distinct from OLD.trip_id
@@ -250,9 +256,30 @@ begin
     raise exception 'cannot change assignment details';
   end if;
   if OLD.status = 'pending_accept' and NEW.status = 'accepted' then
+    if exists (
+      select 1 from public.assignments
+      where trip_id = NEW.trip_id
+        and car_id = NEW.car_id
+        and id is distinct from NEW.id
+        and status = 'live'
+    ) and not exists (
+      select 1 from public.assignments
+      where user_id = NEW.user_id and status = 'live'
+    ) then
+      NEW.status := 'live';
+      NEW.live_origin := 'crew';
+    end if;
     return NEW;
   end if;
   if OLD.status = 'accepted' and NEW.status = 'live' then
+    if exists (
+      select 1 from public.assignments
+      where trip_id = NEW.trip_id
+        and car_id = NEW.car_id
+        and status = 'pending_accept'
+    ) then
+      raise exception 'everyone in this car must accept before starting';
+    end if;
     if exists (
       select 1 from public.assignments
       where user_id = NEW.user_id and status = 'live' and id is distinct from NEW.id
@@ -274,6 +301,46 @@ $$;
 create trigger assignments_field_update_guard
   before update on public.assignments
   for each row execute function public.assignments_field_update_guard();
+
+create or replace function public.pull_same_car_crew()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if TG_OP <> 'UPDATE' then
+    return NEW;
+  end if;
+  perform set_config('rariro.crew_pull', '1', true);
+  if OLD.status is distinct from 'live' and NEW.status = 'live' then
+    update public.assignments
+    set status = 'live', live_origin = 'crew'
+    where trip_id = NEW.trip_id
+      and car_id = NEW.car_id
+      and id is distinct from NEW.id
+      and status = 'accepted'
+      and not exists (
+        select 1 from public.assignments other
+        where other.user_id = assignments.user_id
+          and other.status = 'live'
+          and other.id is distinct from assignments.id
+      );
+  elsif OLD.status = 'live' and NEW.status in ('completed', 'forfeited') then
+    update public.assignments
+    set status = NEW.status
+    where trip_id = NEW.trip_id
+      and car_id = NEW.car_id
+      and id is distinct from NEW.id
+      and status = 'live';
+  end if;
+  return NEW;
+end;
+$$;
+
+create trigger assignments_pull_same_car_crew
+  after update on public.assignments
+  for each row execute function public.pull_same_car_crew();
 
 create policy invoices_staff_select_working on public.invoices
   for select using (
@@ -372,3 +439,98 @@ create policy audit_insert_authenticated on public.audit_log
 insert into storage.buckets (id, name, public)
 values ('mileage-photos', 'mileage-photos', false)
 on conflict (id) do nothing;
+
+create or replace function public.copy_journey_to_partner_draft(p_from_invoice uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  src public.invoices%rowtype;
+  dst public.invoices%rowtype;
+  src_asg public.assignments%rowtype;
+  drv_asg public.assignments%rowtype;
+begin
+  select * into src from public.invoices where id = p_from_invoice;
+  if not found then
+    raise exception 'invoice not found';
+  end if;
+  if src.owner_id is distinct from auth.uid() then
+    raise exception 'not allowed';
+  end if;
+  if src.owner_role is distinct from 'passenger' then
+    raise exception 'only the passenger can copy the journey to the driver';
+  end if;
+  if src.status not in ('draft', 'returned') then
+    raise exception 'your report is locked';
+  end if;
+  select * into src_asg from public.assignments where id = src.assignment_id;
+  select * into drv_asg
+  from public.assignments
+  where trip_id = src_asg.trip_id
+    and car_id = src_asg.car_id
+    and trip_role = 'driver'
+    and status in ('pending_accept', 'accepted', 'live', 'completed', 'forfeited')
+  limit 1;
+  if drv_asg.id is null then
+    raise exception 'no driver on this car';
+  end if;
+  select * into dst
+  from public.invoices
+  where assignment_id = drv_asg.id
+    and owner_id = drv_asg.user_id
+  limit 1;
+  if dst.id is null then
+    insert into public.invoices (
+      origin, status, trip_id, assignment_id, owner_id, owner_role,
+      car_position, trip_leg, owner_name, counterpart_id, counterpart_name,
+      trip_reference, route, job_date, title, no_expenses, created_by
+    )
+    select
+      'staff',
+      'draft',
+      t.id,
+      drv_asg.id,
+      drv_asg.user_id,
+      'driver',
+      tc.position,
+      t.leg,
+      drv.full_name,
+      src.owner_id,
+      src.owner_name,
+      t.reference,
+      t.route,
+      t.job_date,
+      src.title,
+      false,
+      drv_asg.user_id
+    from public.trips t
+    join public.trip_cars tc on tc.id = drv_asg.car_id
+    join public.profiles drv on drv.id = drv_asg.user_id
+    where t.id = drv_asg.trip_id
+    returning * into dst;
+    insert into public.invoice_events (invoice_id, sort_order, label)
+    select dst.id, e.sort_order, e.label
+    from public.invoice_events e
+    where e.invoice_id = src.id;
+  end if;
+  if dst.id is null then
+    raise exception 'could not create the driver report';
+  end if;
+  if dst.status not in ('draft', 'returned') then
+    raise exception 'the driver has already sent their report';
+  end if;
+  update public.invoice_events d
+  set location = s.location,
+      occurred_at = s.occurred_at,
+      odometer = s.odometer
+  from public.invoice_events s
+  where d.invoice_id = dst.id
+    and s.invoice_id = src.id
+    and d.sort_order = s.sort_order;
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+grant execute on function public.copy_journey_to_partner_draft(uuid) to authenticated;

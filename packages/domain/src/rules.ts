@@ -36,7 +36,11 @@ export function driverEventsComplete(
 
 export function passengerEventsComplete(invoice: Pick<Invoice, "ownerRole" | "events">): boolean {
   if (invoice.ownerRole !== "passenger") return true;
-  return invoice.events.every((event) => Boolean(event.occurredAt));
+  return invoice.events.every((event) => {
+    const hasTime = Boolean(event.occurredAt);
+    const hasOdometer = event.odometer !== null && event.odometer !== undefined;
+    return hasTime && hasOdometer;
+  });
 }
 
 export function staffInvoiceComplete(
@@ -161,4 +165,29 @@ export function nextStatusAfterExport(invoice: Pick<Invoice, "origin">): {
 
 export function canCreateUnlimitedInvoices(): boolean {
   return true;
+}
+
+export function canCopyJourneyToPartnerDraft(params: {
+  actor: Actor;
+  from: Pick<Invoice, "ownerId" | "ownerRole" | "status">;
+  partner: Pick<Invoice, "ownerId" | "status">;
+}): boolean {
+  if (!isFieldAccount(params.actor.accountRole) || params.actor.id !== params.from.ownerId) return false;
+  if (params.from.ownerRole !== "passenger") return false;
+  if (params.from.ownerId === params.partner.ownerId) return false;
+  const editable = (status: Invoice["status"]) =>
+    status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
+  return editable(params.from.status) && editable(params.partner.status);
+}
+
+export function canDismissBacklogInvoice(params: {
+  actor: Actor;
+  invoice: Pick<Invoice, "ownerId" | "status">;
+  assignmentStatus: string;
+  dismissed: boolean;
+}): boolean {
+  if (!isFieldAccount(params.actor.accountRole) || params.actor.id !== params.invoice.ownerId) return false;
+  if (params.dismissed) return false;
+  if (params.invoice.status !== InvoiceStatus.Draft && params.invoice.status !== InvoiceStatus.Returned) return false;
+  return params.assignmentStatus === "completed" || params.assignmentStatus === "forfeited";
 }

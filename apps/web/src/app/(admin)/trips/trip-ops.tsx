@@ -1,6 +1,6 @@
 "use client";
 
-import { assignmentOccupiesSeat, canCloseTripAsHistory, canDiscardIncompleteTrip, formatJobDate } from "@rariro/domain";
+import { assignmentOccupiesSeat, canCloseTripAsHistory, canDiscardIncompleteTrip, carJobStatus, formatJobDate } from "@rariro/domain";
 import { StatusPill } from "@/components/status-pill";
 import { assignSeat, closeTrip, createTrip, deleteUnusedTrip, discardIncompleteTrip, retractAssignment, type TripListItem } from "@/app/actions/trips";
 import type { PersonRow } from "@/app/actions/people";
@@ -266,7 +266,10 @@ export function TripOps({
                 const driverPerson = driver ? personById(fieldOptions, driver.user_id) : undefined;
                 return (
                   <div key={car.id} className="rounded-lg border border-[#243041] p-3">
-                    <p className="font-medium capitalize">{car.position} car</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium capitalize">{car.position} car</p>
+                      <StatusPill status={carJobStatus(seats)} />
+                    </div>
                     <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "—"}</p>
                     <DriverDetails person={driverPerson} />
                     <ul className="mt-2 space-y-1 text-sm">

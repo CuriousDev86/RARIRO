@@ -13,7 +13,10 @@ import {
   canForceExport,
   canReturnInvoice,
   canStandardExport,
+  canCopyJourneyToPartnerDraft,
+  canDismissBacklogInvoice,
   canSubmitForReview,
+  defaultInvoiceTitle,
   canViewHistoryInvoice,
   canViewWorkingInvoice,
   crewDisplayOrder,
@@ -44,6 +47,7 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
     tripReference: "A22040 // INTL-408",
     route: "Folkestone to Hounslow",
     jobDate: "2026-09-25",
+    title: "25/09/2026 · Leg 1 · A22040 // INTL-408 · Folkestone to Hounslow",
     noExpenses: true,
     expenses: [],
     events: [
@@ -114,7 +118,7 @@ describe("staff completeness", () => {
           label: "On way",
           location: null,
           occurredAt: "2026-09-25T19:33:00Z",
-          odometer: null,
+          odometer: 111564,
           mileagePhotoPath: null,
         },
       ],
@@ -137,6 +141,57 @@ describe("staff completeness", () => {
     });
     expect(staffInvoiceComplete(missingPhoto, { requireMileagePhotos: false })).toBe(true);
     expect(staffInvoiceComplete(missingPhoto, { requireMileagePhotos: true })).toBe(false);
+  });
+});
+
+describe("journey copy and backlog", () => {
+  it("lets a passenger overwrite a driver's draft journey only", () => {
+    const from = invoice({ ownerId: "user-2", ownerRole: TripRole.Passenger, counterpartId: "user-1" });
+    const partner = invoice({ ownerId: "user-1", status: InvoiceStatus.Draft });
+    expect(
+      canCopyJourneyToPartnerDraft({
+        actor: { id: "user-2", accountRole: AccountRole.Field },
+        from,
+        partner,
+      }),
+    ).toBe(true);
+    expect(
+      canCopyJourneyToPartnerDraft({
+        actor: { id: "user-2", accountRole: AccountRole.Field },
+        from,
+        partner: { ...partner, status: InvoiceStatus.InReview },
+      }),
+    ).toBe(false);
+  });
+
+  it("lets the owner dismiss a leftover backlog draft after the job ended", () => {
+    expect(
+      canDismissBacklogInvoice({
+        actor: fieldUser,
+        invoice: invoice(),
+        assignmentStatus: "completed",
+        dismissed: false,
+      }),
+    ).toBe(true);
+    expect(
+      canDismissBacklogInvoice({
+        actor: fieldUser,
+        invoice: invoice({ status: InvoiceStatus.InReview }),
+        assignmentStatus: "completed",
+        dismissed: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("builds the default title from date, leg, reference and route", () => {
+    expect(
+      defaultInvoiceTitle({
+        jobDate: "2026-09-25",
+        leg: 1,
+        reference: "A22040 // INTL-408",
+        route: "Folkestone to Hounslow",
+      }),
+    ).toBe("25/09/2026 · Leg 1 · A22040 // INTL-408 · Folkestone to Hounslow");
   });
 });
 
@@ -229,8 +284,9 @@ describe("review lifecycle", () => {
     expect(canForceExport(fieldUser, invoice({ origin: InvoiceOrigin.Admin }))).toBe(false);
   });
 
-  it("only lets field users create an invoice on a live trip", () => {
+  it("only lets field users create an invoice on a live or completed trip", () => {
     expect(canCreateOwnInvoice(fieldUser, liveAssignment)).toBe(true);
+    expect(canCreateOwnInvoice(fieldUser, { ...liveAssignment, status: AssignmentStatus.Completed })).toBe(true);
     expect(
       canCreateOwnInvoice(fieldUser, { ...liveAssignment, status: AssignmentStatus.Accepted }),
     ).toBe(false);

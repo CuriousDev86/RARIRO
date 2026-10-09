@@ -9,12 +9,15 @@
  *
  * A field user may be assigned to several trips and may accept all of them.
  * Accepted but not started is Pending. Started by the field user is Live.
- * Only one Live assignment at a time. Pending never becomes Live by itself.
+ * Only one Live assignment at a time. When someone starts, their accepted
+ * crewmate in the same car is pulled Live (unless that person is already Live
+ * on another trip). Accepting while the crewmate is already Live also goes Live.
  *
  * Admin may retract a seat that is not Live. A Live trip is dropped only when
  * the field user forfeits. After forfeit they may start the next Pending trip.
  *
  * After the report is sent for review, the field user marks the job Complete.
+ * Completing or forfeiting also ends the live crewmate in the same car.
  * That frees them to start the next pending trip. A returned invoice on a
  * completed job is backlog work — they do not go Live again for that trip.
  *
@@ -65,6 +68,13 @@ export type Trip = {
   cars: TripCar[];
 };
 
+export const LiveOrigin = {
+  Self: "self",
+  Crew: "crew",
+} as const;
+
+export type LiveOrigin = (typeof LiveOrigin)[keyof typeof LiveOrigin];
+
 export type Assignment = {
   id: string;
   tripId: string;
@@ -72,6 +82,7 @@ export type Assignment = {
   userId: string;
   tripRole: TripRole;
   status: AssignmentStatus;
+  liveOrigin?: LiveOrigin | null;
 };
 
 /** Holds the seat: waiting to accept, queued after accept, or currently live. */
@@ -92,11 +103,46 @@ export function compareJobDate(a: string | null | undefined, b: string | null | 
   return a.slice(0, 10).localeCompare(b.slice(0, 10));
 }
 
+/** History and lists: job date, then 1st leg before 2nd on the same day. */
+export function compareJobThenLeg(
+  a: { jobDate?: string | null; leg?: number | null },
+  b: { jobDate?: string | null; leg?: number | null },
+): number {
+  const byDate = compareJobDate(a.jobDate ?? null, b.jobDate ?? null);
+  if (byDate !== 0) return byDate;
+  return (a.leg ?? 0) - (b.leg ?? 0);
+}
+
+/** History: newest job date first; same day still 1st leg then 2nd. */
+export function compareHistoryNewestFirst(
+  a: { jobDate?: string | null; leg?: number | null },
+  b: { jobDate?: string | null; leg?: number | null },
+): number {
+  const byDate = compareJobDate(b.jobDate ?? null, a.jobDate ?? null);
+  if (byDate !== 0) return byDate;
+  return (a.leg ?? 0) - (b.leg ?? 0);
+}
+
 export function formatJobDate(iso: string | null | undefined): string {
   if (!iso) return "No date";
   const [year, month, day] = iso.slice(0, 10).split("-");
   if (!year || !month || !day) return iso;
   return `${day}/${month}/${year}`;
+}
+
+/** One status for the car: both must accept, then Live, then completed. */
+export function carJobStatus(
+  seats: Pick<Assignment, "status">[],
+): AssignmentStatus | "empty" {
+  const occ = occupying(seats);
+  if (occ.length === 0) return "empty";
+  if (occ.some((a) => a.status === AssignmentStatus.Live)) return AssignmentStatus.Live;
+  if (occ.some((a) => a.status === AssignmentStatus.PendingAccept)) return AssignmentStatus.PendingAccept;
+  if (occ.every((a) => a.status === AssignmentStatus.Completed)) return AssignmentStatus.Completed;
+  if (occ.every((a) => a.status === AssignmentStatus.Accepted || a.status === AssignmentStatus.Completed)) {
+    return occ.some((a) => a.status === AssignmentStatus.Accepted) ? AssignmentStatus.Accepted : AssignmentStatus.Completed;
+  }
+  return occ[0].status;
 }
 
 export function assignmentWorkLabel(status: AssignmentStatus): string {
@@ -264,7 +310,22 @@ export function canStartAssignment(
   if (hasLiveAssignment(actor.id, all, tripsById)) {
     return { ok: false, reason: "Finish or forfeit your live trip before starting another." };
   }
+  if (!carCrewReadyToStart(assignment, all)) {
+    return { ok: false, reason: "Everyone in this car must accept before the trip can start." };
+  }
   return { ok: true };
+}
+
+/** Occupying seats on this car are past awaiting-accept (solo seat is enough). */
+export function carCrewReadyToStart(
+  assignment: Pick<Assignment, "tripId" | "carId">,
+  all: Pick<Assignment, "tripId" | "carId" | "status">[],
+): boolean {
+  const onCar = all.filter(
+    (a) => a.tripId === assignment.tripId && a.carId === assignment.carId && assignmentOccupiesSeat(a.status),
+  );
+  if (onCar.length === 0) return false;
+  return onCar.every((a) => a.status !== AssignmentStatus.PendingAccept);
 }
 
 export function canForfeitAssignment(actor: Actor, assignment: Assignment): { ok: true } | { ok: false; reason: string } {
@@ -277,20 +338,17 @@ export function canForfeitAssignment(actor: Actor, assignment: Assignment): { ok
   return { ok: true };
 }
 
-/** Job complete after the transit report has been sent (in review or accepted). */
+/** Either person on the live car may complete; unsent reports move to backlog. */
 export function canCompleteAssignment(
   actor: Actor,
   assignment: Assignment,
-  invoiceStatus: string | null,
+  _invoiceStatus?: string | null,
 ): { ok: true } | { ok: false; reason: string } {
   if (!isFieldAccount(actor.accountRole) || actor.id !== assignment.userId) {
     return { ok: false, reason: "Only the assigned person can complete this job." };
   }
   if (assignment.status !== AssignmentStatus.Live) {
     return { ok: false, reason: "Start the trip before marking it complete." };
-  }
-  if (invoiceStatus !== "in_review" && invoiceStatus !== "accepted") {
-    return { ok: false, reason: "Send the transit report for review before completing the job." };
   }
   return { ok: true };
 }
@@ -314,7 +372,11 @@ export function canRetractAssignment(actor: Actor, assignment: Assignment): { ok
 export function canFileInvoiceOnTrip(actor: Actor, assignment: Assignment | undefined): boolean {
   if (!assignment) return false;
   if (!isFieldAccount(actor.accountRole) || actor.id !== assignment.userId) return false;
-  return assignment.status === AssignmentStatus.Live;
+  return (
+    assignment.status === AssignmentStatus.Live ||
+    assignment.status === AssignmentStatus.Completed ||
+    assignment.status === AssignmentStatus.Forfeited
+  );
 }
 
 export function counterpartOnCar(assignment: Assignment, all: Assignment[]): Assignment | undefined {
@@ -325,4 +387,42 @@ export function counterpartOnCar(assignment: Assignment, all: Assignment[]): Ass
       a.id !== assignment.id &&
       assignmentOccupiesSeat(a.status),
   );
+}
+
+/** Same car, already accepted, not Live elsewhere — pulled when the starter goes Live. */
+export function canPullCounterpartLive(
+  starter: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  counterpartHasLiveElsewhere: boolean,
+): boolean {
+  if (starter.status !== AssignmentStatus.Live) return false;
+  if (starter.id === counterpart.id) return false;
+  if (starter.tripId !== counterpart.tripId || starter.carId !== counterpart.carId) return false;
+  if (counterpart.status !== AssignmentStatus.Accepted) return false;
+  if (counterpartHasLiveElsewhere) return false;
+  return true;
+}
+
+/** Just accepted: go Live immediately if the same-car crewmate is already Live. */
+export function shouldGoLiveOnAccept(
+  assignment: Pick<Assignment, "tripId" | "carId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id"> | undefined,
+  hasLiveElsewhere: boolean,
+): boolean {
+  if (hasLiveElsewhere || !counterpart) return false;
+  if (counterpart.id === assignment.id) return false;
+  if (counterpart.tripId !== assignment.tripId || counterpart.carId !== assignment.carId) return false;
+  return counterpart.status === AssignmentStatus.Live;
+}
+
+/** Completing or forfeiting ends the live crewmate in the same car. */
+export function canPullCounterpartEnd(
+  actor: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  ending: typeof AssignmentStatus.Completed | typeof AssignmentStatus.Forfeited,
+): boolean {
+  if (actor.status !== ending) return false;
+  if (actor.id === counterpart.id) return false;
+  if (actor.tripId !== counterpart.tripId || actor.carId !== counterpart.carId) return false;
+  return counterpart.status === AssignmentStatus.Live;
 }

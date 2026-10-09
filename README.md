@@ -29,9 +29,9 @@ supabase/migrations  Postgres, RLS, storage bucket
 ## How work flows
 
 1. Admin signs in on the web → **People** (create field users) → **Trips** (reference + leg, 1–2 cars, driver and passenger per car).
-2. Field user signs in on the phone → **Accept** (any number of assignments) → **Start** one trip (Live). Pending stays pending until they start it. The transit report is created when they start. Only one Live trip at a time; they **forfeit** to drop a live trip. Admin **Retract** works on seats that are not live.
+2. Field user signs in on the phone → **Accept** (any number of assignments) → **Start** one trip (Live). The accepted person in the same car is pulled Live with them (unless they are already Live on another job). The transit report is created when they start. Only one Live trip at a time; they **forfeit** to drop a live trip. Admin **Retract** works on seats that are not live.
 3. Admin **Invoices**: accept or return with a reason. Close the trip only after **every** assigned person has accepted; that is what stays as closed history.
-4. **Export** (Sheets, pay block, mileage photos) is not built yet. History for field users is **exported** invoices only.
+4. Admin **Exports** accepted staff invoices as PDF (print / save). That marks them exported. Field trip history shows the Exported badge. Pay block and mileage photos later.
 
 Trip uniqueness is **(reference, leg)** so the same customer/INTL number can be reused on later legs. Creating a trip is all-or-nothing: a failed create is deleted so it cannot block that pair. Incomplete leftovers are purged before a retry.
 
@@ -55,7 +55,7 @@ npm test
 Create a Supabase project, then:
 
 1. SQL editor: run `supabase/migrations/0001_init.sql`
-2. SQL editor: run `0002`, then `0003`, then `0004` as **separate** Run clicks (Postgres must commit new enum values before they are used). Then run `0005`, `0006`, then `0007` and `0008` as separate clicks. Required if `0001` was applied before those files existed.
+2. SQL editor: run `0002`, then `0003`, then `0004` as **separate** Run clicks (Postgres must commit new enum values before they are used). Then run `0005`, `0006`, then `0007` and `0008` as separate clicks, then `0009` (same-car crew), then `0010` (invoice title, copy to driver, dismiss), then `0011` (fill car partner on invoices). Required if `0001` was applied before those files existed.
 3. Authentication → Providers → Email: **disable new user sign-ups**
 4. Authentication → Users: add the first admin (email + password)
 5. SQL editor: edit and run `supabase/seed_first_admin.sql` with that user's UUID

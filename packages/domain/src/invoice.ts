@@ -11,7 +11,7 @@
  * Follow-on: hourly rate / payment block, Google Sheets, camera capture.
  */
 
-import { CarPosition } from "./trip";
+import { CarPosition, formatJobDate } from "./trip";
 import { FieldRole, TripRole } from "./roles";
 
 export const InvoiceOrigin = {
@@ -82,6 +82,7 @@ export type Invoice = {
   tripReference: string | null;
   route: string | null;
   jobDate: string | null;
+  title: string | null;
   noExpenses: boolean;
   expenses: ExpenseLine[];
   events: InvoiceEvent[];
@@ -102,6 +103,21 @@ export const DEFAULT_TRANSIT_EVENTS = [
 
 /** @deprecated Use DEFAULT_TRANSIT_EVENTS */
 export const DEFAULT_DRIVER_EVENTS = DEFAULT_TRANSIT_EVENTS;
+
+export function defaultInvoiceTitle(params: {
+  jobDate?: string | null;
+  leg?: number | null;
+  reference?: string | null;
+  route?: string | null;
+}): string {
+  const parts = [
+    formatJobDate(params.jobDate) !== "No date" ? formatJobDate(params.jobDate) : null,
+    params.leg ? `Leg ${params.leg}` : null,
+    params.reference?.trim() || null,
+    params.route?.trim() || null,
+  ].filter((p): p is string => Boolean(p));
+  return parts.join(" · ");
+}
 
 export function displayStatus(status: InvoiceStatus): string {
   switch (status) {
@@ -152,10 +168,11 @@ export function hoursFromEvents(events: Pick<InvoiceEvent, "occurredAt">[]): num
 export function serializeForCompare(
   invoice: Pick<
     Invoice,
-    "events" | "expenses" | "noExpenses" | "tripReference" | "route" | "jobDate" | "counterpartId"
+    "events" | "expenses" | "noExpenses" | "tripReference" | "route" | "jobDate" | "counterpartId" | "title"
   >,
 ): string {
   return JSON.stringify({
+    title: invoice.title ?? null,
     tripReference: invoice.tripReference,
     route: invoice.route,
     jobDate: invoice.jobDate,

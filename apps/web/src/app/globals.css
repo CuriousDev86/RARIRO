@@ -19,3 +19,15 @@ body {
 body {
   font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
 }
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  header {
+    display: none !important;
+  }
+}

@@ -9,7 +9,7 @@ import {
   AssignmentStatus,
   CarPosition,
   TripStatus,
-  compareJobDate,
+  compareJobThenLeg,
   canAssignUserToTrip,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
@@ -88,7 +88,7 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
         // Closed trips only stay visible if someone was actually assigned.
         // Unused / mistyped trips are listed only while still open so they can be deleted.
         .filter((t) => isClosedHistoryTrip({ status: t.status }, t.assignments) || t.status !== "closed")
-        .sort((a, b) => compareJobDate(a.job_date, b.job_date)),
+        .sort((a, b) => compareJobThenLeg({ jobDate: a.job_date, leg: a.leg }, { jobDate: b.job_date, leg: b.leg })),
       error: null,
     };
   } catch (e) {
