@@ -1,8 +1,10 @@
 import { AssignmentStatus, InvoiceStatus, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
+import { FieldNav } from "../lib/field-nav";
+import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
 type Row = {
@@ -55,7 +57,7 @@ export default function HistoryScreen() {
     const invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
     const { data: customs } = await supabase
       .from("invoices")
-      .select("id, owner_role, status, job_date, trip_leg, trip_reference, route")
+      .select("id, owner_role, origin, status, job_date, trip_leg, trip_reference, route")
       .eq("owner_id", session.session.user.id)
       .is("assignment_id", null)
       .in("status", [InvoiceStatus.InReview, InvoiceStatus.Accepted, InvoiceStatus.Exported]);
@@ -78,7 +80,7 @@ export default function HistoryScreen() {
       id: i.id,
       openId: i.id,
       trip_role: i.owner_role,
-      status: "custom",
+      status: i.origin === "admin" ? "admin_invoice" : "custom",
       invoiceStatus: i.status,
       jobDate: i.job_date,
       leg: i.trip_leg ?? 0,
@@ -101,7 +103,7 @@ export default function HistoryScreen() {
 
   return (
     <ScrollView
-      style={styles.wrap}
+      style={ui.wrap}
       contentContainerStyle={{ paddingBottom: 40 }}
       refreshControl={
         <RefreshControl
@@ -115,61 +117,40 @@ export default function HistoryScreen() {
         />
       }
     >
-      <Text style={styles.title}>Trip history</Text>
-      <Text style={styles.sub}>
-        Jobs you went Live on, then completed — jobs that were Live but forfeited — and custom invoices once sent.
-        Newest first. When admin exports your report it shows as Exported.
+      <Text style={ui.title}>Past jobs</Text>
+      <Text style={ui.sub}>
+        Jobs you finished or dropped, plus extra reports you already sent. Newest first. When the office prints your
+        report it shows as Exported.
       </Text>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {rows.length === 0 ? <Text style={styles.sub}>No completed or forfeited trips yet.</Text> : null}
+      {error ? <Text style={ui.error}>{error}</Text> : null}
+      {rows.length === 0 ? <Text style={ui.sub}>No past jobs yet. Live work is on Your trips.</Text> : null}
       {rows.map((row) => (
-        <View key={row.id} style={styles.card}>
-          <View style={styles.badgeRow}>
+        <View key={row.id} style={ui.card}>
+          <View style={ui.badgeRow}>
             <StatusBadge status={row.status} />
             {row.invoiceStatus ? <InvoiceStatusBadge status={row.invoiceStatus} /> : null}
           </View>
-          <Text style={styles.leg}>
+          <Text style={ui.kicker}>
             {formatJobDate(row.jobDate)} · Leg {row.leg || "—"}
           </Text>
-          <Text style={styles.cardTitle}>{row.reference}</Text>
-          <Text style={styles.cardBody}>
-            {row.trip_role} · {row.route ?? "No route"}
+          <Text style={ui.cardTitle}>{row.reference}</Text>
+          <Text style={ui.cardBody}>
+            {row.trip_role === "driver" ? "Driver" : "Passenger"} · {row.route ?? "No route"}
           </Text>
           {row.custom || row.status === AssignmentStatus.Completed ? (
             <Link href={`/invoice/${row.openId}`} asChild>
-              <Pressable style={styles.button}>
-                <Text style={styles.buttonText}>
-                  {row.invoiceStatus === "returned" || row.invoiceStatus === "draft" ? "Open transit report" : "View transit report"}
+              <Pressable style={ui.button}>
+                <Text style={ui.buttonText}>
+                  {row.invoiceStatus === "returned" || row.invoiceStatus === "draft" ? "Open report" : "View report"}
                 </Text>
               </Pressable>
             </Link>
           ) : (
-            <Text style={styles.note}>This job was forfeited. It did not complete.</Text>
+            <Text style={ui.cardBody}>This job was dropped. It did not complete.</Text>
           )}
         </View>
       ))}
-      <Link href="/home" replace asChild>
-        <Pressable style={styles.link}>
-          <Text style={styles.linkText}>Your trips</Text>
-        </Pressable>
-      </Link>
+      <FieldNav current="/history" />
     </ScrollView>
   );
 }
-
-const styles = StyleSheet.create({
-  wrap: { flex: 1, padding: 24, backgroundColor: "#0c1117" },
-  title: { color: "#e8eef4", fontSize: 28, fontWeight: "600", marginTop: 48 },
-  sub: { color: "#8b9aab", marginTop: 12, marginBottom: 16, lineHeight: 22 },
-  error: { color: "#c44b3c", marginBottom: 12 },
-  card: { borderWidth: 1, borderColor: "#243041", backgroundColor: "#151c24", borderRadius: 12, padding: 16, marginBottom: 12 },
-  badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },
-  leg: { color: "#8b9aab", fontSize: 12, letterSpacing: 1, textTransform: "uppercase", marginTop: 4 },
-  cardTitle: { color: "#e8eef4", fontWeight: "600", marginTop: 6 },
-  cardBody: { color: "#8b9aab", marginTop: 8, lineHeight: 20 },
-  note: { color: "#8b9aab", marginTop: 12, lineHeight: 20 },
-  button: { backgroundColor: "#c44b3c", borderRadius: 10, padding: 12, alignItems: "center", marginTop: 12 },
-  buttonText: { color: "white", fontWeight: "600" },
-  link: { marginTop: 16 },
-  linkText: { color: "#c44b3c", fontWeight: "600" },
-});

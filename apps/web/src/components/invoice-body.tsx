@@ -1,4 +1,4 @@
-import { hoursFromEvents } from "@rariro/domain";
+import { hoursFromEvents, milesFromEvents, timePay } from "@rariro/domain";
 
 export type InvoiceEventView = {
   label: string;
@@ -34,14 +34,19 @@ export function InvoiceBody({
   events,
   expenses,
   noExpenses,
+  hourlyRate,
   variant = "admin",
 }: {
   events: InvoiceEventView[];
   expenses: InvoiceExpenseView[];
   noExpenses: boolean;
+  hourlyRate?: number | null;
   variant?: "admin" | "print";
 }) {
   const hours = hoursFromEvents(events.map((e) => ({ occurredAt: e.occurred_at })));
+  const miles = milesFromEvents(events.map((e) => ({ odometer: e.odometer })));
+  const rate = hourlyRate == null || hourlyRate === undefined ? null : Number(hourlyRate);
+  const pay = timePay(hours, Number.isFinite(rate as number) ? rate : null);
   const expenseTotal = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const print = variant === "print";
   const box = print ? "border border-black/20 px-3 py-2" : "rounded-lg border border-[#243041] px-3 py-2";
@@ -61,7 +66,18 @@ export function InvoiceBody({
           </li>
         ))}
       </ul>
-      {hours != null ? <p className={muted}>Hours {hours}</p> : null}
+      {hours != null || miles != null || hourlyRate != null ? (
+        <p className={muted}>
+          {[
+            hours != null ? `Hours ${hours}` : null,
+            miles != null ? `Miles ${miles}` : null,
+            rate != null && Number.isFinite(rate) ? `Rate ${pounds(rate)}/hr` : hours != null ? "No hourly rate on file" : null,
+            pay != null ? `Time pay ${pounds(pay)}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      ) : null}
       {noExpenses ? (
         <p className={muted}>No expenses</p>
       ) : expenses.length === 0 ? (

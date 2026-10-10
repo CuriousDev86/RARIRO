@@ -26,6 +26,7 @@ create table public.profiles (
   bank_account_name text,
   bank_account_number text,
   bank_sort_code text,
+  hourly_rate numeric,
   password_change_suggested boolean not null default true,
   created_by uuid references public.profiles (id),
   created_at timestamptz not null default now()
@@ -98,6 +99,7 @@ create table public.invoices (
   title text,
   backlog_dismissed_at timestamptz,
   no_expenses boolean not null default false,
+  hourly_rate numeric,
   last_submitted_snapshot jsonb,
   return_reason text,
   export_kind public.export_kind,
@@ -186,7 +188,11 @@ create policy profiles_update_self on public.profiles
   for update using (id = auth.uid())
   with check (id = auth.uid());
 
--- Field users must not change account_role or email via the client.
+create policy profiles_admin_update on public.profiles
+  for update using (public.is_admin())
+  with check (public.is_admin());
+
+-- Field users must not change account_role, email, name, or hourly rate. Admin may change email and name.
 create or replace function public.profiles_self_update_guard()
 returns trigger
 language plpgsql
@@ -195,8 +201,10 @@ begin
   if NEW.account_role is distinct from OLD.account_role then
     raise exception 'account role cannot be changed';
   end if;
-  if NEW.email is distinct from OLD.email then
-    raise exception 'email cannot be changed here';
+  if not (public.is_admin() or auth.role() = 'service_role') then
+    NEW.email := OLD.email;
+    NEW.full_name := OLD.full_name;
+    NEW.hourly_rate := OLD.hourly_rate;
   end if;
   NEW.created_by := OLD.created_by;
   return NEW;
@@ -277,6 +285,11 @@ begin
         and status = 'live'
     ) and not exists (
       select 1 from public.assignments
+      where trip_id = NEW.trip_id
+        and status = 'pending_accept'
+        and id is distinct from NEW.id
+    ) and not exists (
+      select 1 from public.assignments
       where user_id = NEW.user_id and status = 'live'
     ) then
       NEW.status := 'live';
@@ -288,10 +301,9 @@ begin
     if exists (
       select 1 from public.assignments
       where trip_id = NEW.trip_id
-        and car_id = NEW.car_id
         and status = 'pending_accept'
     ) then
-      raise exception 'everyone in this car must accept before starting';
+      raise exception 'everyone on this trip must accept before starting';
     end if;
     if exists (
       select 1 from public.assignments
@@ -380,6 +392,9 @@ create policy invoices_staff_insert_own on public.invoices
     )
   );
 
+create policy invoices_admin_delete_admin_origin on public.invoices
+  for delete using (public.is_admin() and origin = 'admin');
+
 create policy invoices_staff_update_own_editable on public.invoices
   for update using (
     public.is_admin()
@@ -394,8 +409,72 @@ create policy invoices_staff_update_own_editable on public.invoices
     or (
       owner_id = auth.uid()
       and origin = 'staff'
+      and status in ('draft', 'returned', 'in_review')
     )
   );
+
+create or replace function public.invoices_field_write_guard()
+returns trigger
+language plpgsql
+as $$
+declare
+  rate numeric;
+begin
+  if auth.uid() is null or public.is_admin() then
+    return NEW;
+  end if;
+  if NEW.origin is distinct from 'staff' then
+    raise exception 'not allowed';
+  end if;
+  if NEW.owner_id is distinct from auth.uid() then
+    if not (
+      TG_OP = 'INSERT'
+      and NEW.status = 'draft'
+      and exists (
+        select 1
+        from public.assignments mine
+        join public.assignments theirs
+          on theirs.trip_id = mine.trip_id
+         and theirs.car_id = mine.car_id
+        where mine.user_id = auth.uid()
+          and mine.trip_role = 'passenger'
+          and theirs.user_id = NEW.owner_id
+          and theirs.trip_role = 'driver'
+          and theirs.id is not distinct from NEW.assignment_id
+      )
+    ) then
+      raise exception 'not allowed';
+    end if;
+  end if;
+  select hourly_rate into rate from public.profiles where id = NEW.owner_id;
+  NEW.hourly_rate := rate;
+  if TG_OP = 'INSERT' then
+    if NEW.status is distinct from 'draft' then
+      raise exception 'invalid invoice insert';
+    end if;
+    return NEW;
+  end if;
+  if OLD.owner_id is distinct from NEW.owner_id
+    or OLD.origin is distinct from NEW.origin
+    or OLD.assignment_id is distinct from NEW.assignment_id
+    or OLD.trip_id is distinct from NEW.trip_id
+    or OLD.created_by is distinct from NEW.created_by then
+    raise exception 'cannot change invoice ownership';
+  end if;
+  if OLD.status in ('draft', 'returned') and NEW.status = OLD.status then
+    return NEW;
+  end if;
+  if OLD.status in ('draft', 'returned') and NEW.status = 'in_review' then
+    return NEW;
+  end if;
+  raise exception 'invalid invoice update';
+end;
+$$;
+
+drop trigger if exists invoices_field_write_guard on public.invoices;
+create trigger invoices_field_write_guard
+  before insert or update on public.invoices
+  for each row execute function public.invoices_field_write_guard();
 
 create policy events_via_invoice on public.invoice_events
   for all using (

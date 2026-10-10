@@ -9,9 +9,11 @@
  *
  * A field user may be assigned to several trips and may accept all of them.
  * Accepted but not started is Pending. Started by the field user is Live.
- * Only one Live assignment at a time. When someone starts, their accepted
- * crewmate in the same car is pulled Live (unless that person is already Live
- * on another trip). Accepting while the crewmate is already Live also goes Live.
+ * Only one Live assignment at a time. Everyone occupying a seat on the trip
+ * (lead and rear) must accept before anyone can start. When someone starts,
+ * their accepted crewmate in the same car is pulled Live (unless that person
+ * is already Live on another trip). Accepting while the crewmate is already
+ * Live also goes Live, but only if the rest of the trip has already accepted.
  *
  * Admin may retract a seat that is not Live. A Live trip is dropped only when
  * the field user forfeits. After forfeit they may start the next Pending trip.
@@ -143,25 +145,6 @@ export function carJobStatus(
     return occ.some((a) => a.status === AssignmentStatus.Accepted) ? AssignmentStatus.Accepted : AssignmentStatus.Completed;
   }
   return occ[0].status;
-}
-
-export function assignmentWorkLabel(status: AssignmentStatus): string {
-  switch (status) {
-    case AssignmentStatus.PendingAccept:
-      return "Awaiting accept";
-    case AssignmentStatus.Accepted:
-      return "Pending";
-    case AssignmentStatus.Live:
-      return "Live";
-    case AssignmentStatus.Completed:
-      return "Completed";
-    case AssignmentStatus.Forfeited:
-      return "Forfeited";
-    case AssignmentStatus.Released:
-      return "Retracted";
-    default:
-      return status;
-  }
 }
 
 export function validateTripCars(cars: Pick<TripCar, "position">[]): { ok: true } | { ok: false; reason: string } {
@@ -310,22 +293,27 @@ export function canStartAssignment(
   if (hasLiveAssignment(actor.id, all, tripsById)) {
     return { ok: false, reason: "Finish or forfeit your live trip before starting another." };
   }
-  if (!carCrewReadyToStart(assignment, all)) {
-    return { ok: false, reason: "Everyone in this car must accept before the trip can start." };
+  if (!tripCrewReadyToStart(assignment.tripId, all)) {
+    return { ok: false, reason: "Everyone on this trip must accept before anyone can start." };
   }
   return { ok: true };
 }
 
-/** Occupying seats on this car are past awaiting-accept (solo seat is enough). */
-export function carCrewReadyToStart(
-  assignment: Pick<Assignment, "tripId" | "carId">,
-  all: Pick<Assignment, "tripId" | "carId" | "status">[],
+/** Lead and rear (every occupying seat) must accept before the trip can go Live. */
+export function tripCrewReadyToStart(
+  tripId: string,
+  all: Pick<Assignment, "tripId" | "status">[],
 ): boolean {
-  const onCar = all.filter(
-    (a) => a.tripId === assignment.tripId && a.carId === assignment.carId && assignmentOccupiesSeat(a.status),
-  );
-  if (onCar.length === 0) return false;
-  return onCar.every((a) => a.status !== AssignmentStatus.PendingAccept);
+  const onTrip = all.filter((a) => a.tripId === tripId && assignmentOccupiesSeat(a.status));
+  if (onTrip.length === 0) return false;
+  return onTrip.every((a) => a.status !== AssignmentStatus.PendingAccept);
+}
+
+export function canAdminDeleteTrip(assignments: Pick<Assignment, "status">[]): { ok: true } | { ok: false; reason: string } {
+  if (assignments.some((a) => a.status === AssignmentStatus.Live)) {
+    return { ok: false, reason: "Forfeit or complete the live job before deleting this trip." };
+  }
+  return { ok: true };
 }
 
 export function canForfeitAssignment(actor: Actor, assignment: Assignment): { ok: true } | { ok: false; reason: string } {

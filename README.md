@@ -42,7 +42,7 @@ Trip uniqueness is **(reference, leg)** so the same customer/INTL number can be 
 - **Cars:** 1 or 2. Two cars = Lead + Rear. One car = Rear only. Each car has a driver and a passenger.
 - **Live trips:** a person cannot sit on two open trips at once.
 - **Invoices:** each accepted assignment files their own. Expenses or explicit “no expenses”. Returned invoices cannot be resubmitted unchanged.
-- **Admin invoices** (later): created in someone’s name; force-export only.
+- **Admin invoices:** created in a field user’s name; force-export only (no staff review).
 - **PII:** owner and admins only. Other field users never see bank/car/phone. Job vehicle on a trip is not the personal car on the profile.
 
 ## Run locally
@@ -55,7 +55,7 @@ npm test
 Create a Supabase project, then:
 
 1. SQL editor: run `supabase/migrations/0001_init.sql`
-2. SQL editor: run `0002`, then `0003`, then `0004` as **separate** Run clicks (Postgres must commit new enum values before they are used). Then run `0005`, `0006`, then `0007` and `0008` as separate clicks, then `0009` (same-car crew), then `0010` (invoice title, copy to driver, dismiss), then `0011` (fill car partner on invoices), then `0012` (notices when a report is returned or exported). Required if `0001` was applied before those files existed.
+2. SQL editor: run `0002`, then `0003`, then `0004` as **separate** Run clicks (Postgres must commit new enum values before they are used). Then run `0005`, `0006`, then `0007` and `0008` as separate clicks, then `0009` (same-car crew), then `0010` (invoice title, copy to driver, dismiss), then `0011` (fill car partner on invoices), then `0012` (notices when a report is returned or exported), then `0013` (everyone on the trip must accept before Live), then `0014` (hourly rate on People, used for time pay on invoices), then `0015` (field users cannot skip review or set their own rate), then `0016` (admin can change a field user’s name and email), then `0017` (admin can actually save those fields and hourly rate on People), then `0018` (admin can delete admin-created invoices). Required if `0001` was applied before those files existed.
 3. Authentication → Providers → Email: **disable new user sign-ups**
 4. Authentication → Users: add the first admin (email + password)
 5. SQL editor: edit and run `supabase/seed_first_admin.sql` with that user's UUID

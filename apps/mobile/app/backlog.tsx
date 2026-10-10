@@ -3,6 +3,8 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
+import { FieldNav } from "../lib/field-nav";
+import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
 type Item = {
@@ -100,7 +102,7 @@ export default function BacklogScreen() {
 
   return (
     <ScrollView
-      style={styles.wrap}
+      style={ui.wrap}
       contentContainerStyle={{ paddingBottom: 40 }}
       refreshControl={
         <RefreshControl
@@ -114,64 +116,42 @@ export default function BacklogScreen() {
         />
       }
     >
-      <Text style={styles.title}>Invoice backlog</Text>
-      <Text style={styles.sub}>
-        Reports still to finish after a job is no longer Live — including when your crewmate completed or forfeited —
-        and custom invoices you started yourself. Oldest first.
+      <Text style={ui.title}>Unsent reports</Text>
+      <Text style={ui.sub}>
+        Reports still to finish after a job is no longer live, plus extra reports you started yourself. Open one, fill
+        it, then send for review. Oldest first.
       </Text>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {items.length === 0 ? <Text style={styles.sub}>Nothing in the backlog.</Text> : null}
+      {error ? <Text style={ui.error}>{error}</Text> : null}
+      {items.length === 0 ? <Text style={ui.sub}>Nothing waiting. New jobs appear on Your trips.</Text> : null}
       {items.map((item) => (
-        <View key={item.invoiceId} style={styles.card}>
-          <View style={styles.badgeRow}>
+        <View key={item.invoiceId} style={ui.card}>
+          <View style={ui.badgeRow}>
             <StatusBadge status={item.assignmentStatus} />
             <InvoiceStatusBadge status={item.status} />
           </View>
-          <Text style={styles.leg}>
+          <Text style={ui.kicker}>
             {formatJobDate(item.jobDate)} · Leg {item.leg || "—"}
           </Text>
-          <Text style={styles.cardTitle}>{item.title || item.reference}</Text>
-          <Text style={styles.cardBody}>{item.route ?? "No route"}</Text>
-          {item.returnReason ? <Text style={styles.reason}>{item.returnReason}</Text> : null}
+          <Text style={ui.cardTitle}>{item.title || item.reference}</Text>
+          <Text style={ui.cardBody}>{item.route ?? "No route"}</Text>
+          {item.returnReason ? <Text style={[ui.cardBody, { color: "#f0a090" }]}>{item.returnReason}</Text> : null}
           <Link href={`/invoice/${item.openId}`} asChild>
-            <Pressable style={styles.button}>
-              <Text style={styles.buttonText}>Open transit report</Text>
+            <Pressable style={ui.button}>
+              <Text style={ui.buttonText}>Open report</Text>
             </Pressable>
           </Link>
-          <Pressable style={styles.secondary} onPress={() => dismiss(item.invoiceId)}>
-            <Text style={styles.secondaryText}>Dismiss</Text>
+          <Pressable style={ui.secondary} onPress={() => dismiss(item.invoiceId)}>
+            <Text style={ui.secondaryText}>Dismiss</Text>
           </Pressable>
         </View>
       ))}
       <Link href="/custom" asChild>
-        <Pressable style={styles.button}>
-          <Text style={styles.buttonText}>New custom invoice</Text>
+        <Pressable style={ui.button}>
+          <Text style={ui.buttonText}>Start an extra report</Text>
         </Pressable>
       </Link>
-      <Link href="/home" replace asChild>
-        <Pressable style={styles.link}>
-          <Text style={styles.linkText}>Your trips</Text>
-        </Pressable>
-      </Link>
+      <FieldNav current="/backlog" />
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flex: 1, padding: 24, backgroundColor: "#0c1117" },
-  title: { color: "#e8eef4", fontSize: 28, fontWeight: "600", marginTop: 48 },
-  sub: { color: "#8b9aab", marginTop: 12, marginBottom: 16, lineHeight: 22 },
-  error: { color: "#c44b3c", marginBottom: 12 },
-  card: { borderWidth: 1, borderColor: "#243041", backgroundColor: "#151c24", borderRadius: 12, padding: 16, marginBottom: 12 },
-  badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },
-  leg: { color: "#8b9aab", fontSize: 12, letterSpacing: 1, textTransform: "uppercase", marginTop: 4 },
-  cardTitle: { color: "#e8eef4", fontWeight: "600", marginTop: 6 },
-  cardBody: { color: "#8b9aab", marginTop: 8, lineHeight: 20 },
-  reason: { color: "#f0a090", marginTop: 8, lineHeight: 20 },
-  button: { backgroundColor: "#c44b3c", borderRadius: 10, padding: 12, alignItems: "center", marginTop: 12 },
-  buttonText: { color: "white", fontWeight: "600" },
-  secondary: { borderWidth: 1, borderColor: "#243041", borderRadius: 10, padding: 12, alignItems: "center", marginTop: 8 },
-  secondaryText: { color: "#e8eef4", fontWeight: "600" },
-  link: { marginTop: 16 },
-  linkText: { color: "#c44b3c", fontWeight: "600" },
-});

@@ -1,8 +1,10 @@
 import { AccountRole, NoticeKind, canMarkNoticeRead, formatJobDate } from "@rariro/domain";
-import { Link, router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { StatusBadge } from "../lib/status-badge";
+import { FieldNav } from "../lib/field-nav";
+import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
 type Item = {
@@ -65,7 +67,7 @@ export default function NoticesScreen() {
 
   return (
     <ScrollView
-      style={styles.wrap}
+      style={ui.wrap}
       contentContainerStyle={{ paddingBottom: 40 }}
       refreshControl={
         <RefreshControl
@@ -79,41 +81,27 @@ export default function NoticesScreen() {
         />
       }
     >
-      <Text style={styles.title}>Notices</Text>
-      <Text style={styles.sub}>When admin returns a report or exports it, it lands here. Newest first.</Text>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {items.length === 0 ? <Text style={styles.sub}>No notices yet.</Text> : null}
+      <Text style={ui.title}>Notices</Text>
+      <Text style={ui.sub}>When the office sends a report back or prints it, it lands here. Newest first. Tap one to open the report.</Text>
+      {error ? <Text style={ui.error}>{error}</Text> : null}
+      {items.length === 0 ? <Text style={ui.sub}>No notices yet.</Text> : null}
       {items.map((item) => (
-        <Pressable key={item.id} style={[styles.card, item.read_at ? styles.cardRead : null]} onPress={() => void open(item)}>
-          <View style={styles.badgeRow}>
+        <Pressable key={item.id} style={[ui.card, item.read_at ? styles.cardRead : styles.cardUnread]} onPress={() => void open(item)}>
+          <View style={ui.badgeRow}>
             <StatusBadge status={item.kind === NoticeKind.InvoiceExported ? "invoice_exported" : "invoice_returned"} />
             {item.read_at ? null : <StatusBadge status="unread" />}
           </View>
-          <Text style={styles.leg}>{formatJobDate(item.created_at.slice(0, 10))}</Text>
-          <Text style={styles.cardTitle}>{item.title}</Text>
-          <Text style={styles.cardBody}>{item.body}</Text>
+          <Text style={ui.kicker}>{formatJobDate(item.created_at.slice(0, 10))}</Text>
+          <Text style={ui.cardTitle}>{item.title}</Text>
+          <Text style={ui.cardBody}>{item.body}</Text>
         </Pressable>
       ))}
-      <Link href="/home" replace asChild>
-        <Pressable style={styles.link}>
-          <Text style={styles.linkText}>Your trips</Text>
-        </Pressable>
-      </Link>
+      <FieldNav current="/notices" />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, padding: 24, backgroundColor: "#0c1117" },
-  title: { color: "#e8eef4", fontSize: 28, fontWeight: "600", marginTop: 48 },
-  sub: { color: "#8b9aab", marginTop: 12, marginBottom: 16, lineHeight: 22 },
-  error: { color: "#c44b3c", marginBottom: 12 },
-  card: { borderWidth: 1, borderColor: "#c44b3c", backgroundColor: "#151c24", borderRadius: 12, padding: 16, marginBottom: 12 },
+  cardUnread: { borderColor: "#c44b3c" },
   cardRead: { borderColor: "#243041" },
-  badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },
-  leg: { color: "#8b9aab", fontSize: 12, letterSpacing: 1, textTransform: "uppercase", marginTop: 4 },
-  cardTitle: { color: "#e8eef4", fontWeight: "600", marginTop: 6 },
-  cardBody: { color: "#8b9aab", marginTop: 8, lineHeight: 20 },
-  link: { marginTop: 16 },
-  linkText: { color: "#c44b3c", fontWeight: "600" },
 });

@@ -23,7 +23,7 @@ export async function requireAdmin() {
 
   if (error || !profile) throw new AuthError("No profile for this login.");
   if (profile.account_role !== AccountRole.Admin) {
-    throw new AuthError("Admin web is for administrators only.");
+    throw new AuthError("This website is for office staff only.");
   }
   return { supabase, user, profile };
 }

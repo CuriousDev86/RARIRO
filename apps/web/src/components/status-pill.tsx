@@ -14,11 +14,12 @@ const tones: Record<string, string> = {
   exported: "bg-[#173322] text-[#7dcca0]",
   empty: "bg-[#2a2f38] text-[#8b9aab]",
   custom: "bg-[#1c2838] text-[#8eb4e0]",
+  admin_invoice: "bg-[#2a2418] text-[#e0c070]",
 };
 
 const labels: Record<string, string> = {
-  pending_accept: "Awaiting accept",
-  accepted: "Pending",
+  pending_accept: "To accept",
+  accepted: "Accepted",
   live: "Live",
   completed: "Completed",
   forfeited: "Forfeited",
@@ -31,6 +32,7 @@ const labels: Record<string, string> = {
   invoice_accepted: "Accepted",
   exported: "Exported",
   custom: "Custom",
+  admin_invoice: "Admin",
 };
 
 export function StatusPill({ status, kind = "assignment" }: { status: string; kind?: "assignment" | "invoice" }) {

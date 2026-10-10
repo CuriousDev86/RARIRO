@@ -1,5 +1,6 @@
 import { listPeople } from "@/app/actions/people";
 import { listTrips } from "@/app/actions/trips";
+import { PageIntro } from "@/components/page-intro";
 import { TripOps } from "./trip-ops";
 
 export default async function TripsPage() {
@@ -7,11 +8,15 @@ export default async function TripsPage() {
 
   return (
     <section>
-      <h1 className="text-2xl font-semibold">Trips</h1>
-      <p className="mt-2 max-w-2xl text-sm text-[#8b9aab]">
-        Create a trip with a customer/INTL reference. Reuse that reference on later legs. Lists are ordered by job
-        date, soonest first. Field users can accept several trips; only one is Live at a time.
-      </p>
+      <PageIntro
+        title="Trips"
+        lead="Jobs for the field team. Create a trip here; they see it on the phone, accept it, then start."
+        steps={[
+          "Add people on People if you have not already.",
+          "Create a trip below (reference, leg, cars, driver and passenger).",
+          "They accept on the phone. When everyone on the trip has accepted, they can start.",
+        ]}
+      />
       {error ? <p className="mt-4 text-sm text-[#c44b3c]">{error}</p> : null}
       <TripOps trips={trips} fieldUsers={people} />
     </section>

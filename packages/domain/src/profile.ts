@@ -8,8 +8,7 @@
  * Personal car = the user's own vehicle on file.
  * Trip car = lead/rear job vehicle on an assignment (see trip.ts).
  *
- * Bank changes on the profile apply going forward. Exported invoices keep the
- * snapshot used at export time (wire that snapshot in the export slice).
+ * Bank details live on the profile only. Invoices do not copy them.
  */
 
 import { AccountRole, Actor, isAdmin } from "./roles";

@@ -1,19 +1,29 @@
-import { listAcceptedForExport, listExportedInvoices } from "@/app/actions/invoices";
+import { listAcceptedForExport, listAdminInvoices, listExportedInvoices } from "@/app/actions/invoices";
+import { PageIntro } from "@/components/page-intro";
 import { ExportOps } from "./export-ops";
 
 export default async function ExportsPage() {
-  const [ready, exported] = await Promise.all([listAcceptedForExport(), listExportedInvoices()]);
+  const [ready, forceReady, exported] = await Promise.all([
+    listAcceptedForExport(),
+    listAdminInvoices(),
+    listExportedInvoices(),
+  ]);
 
   return (
     <section>
-      <h1 className="text-2xl font-semibold">Exports</h1>
-      <p className="mt-2 max-w-2xl text-sm text-[#8b9aab]">
-        Export an accepted staff invoice as a PDF (print or save from the browser). That marks it exported. The field
-        user then sees Exported on trip history and gets a notice. Forced export for admin-created invoices comes later.
-      </p>
+      <PageIntro
+        title="PDFs"
+        lead="Print or save a report. Opening it does not finish the job — only Print / save PDF marks it exported. The field user then sees Exported on Past jobs."
+        steps={[
+          "Accepted reports — print each person’s report.",
+          "Admin reports — ones you filed on Invoices; print here, no phone review.",
+          "Already printed — grouped by trip. Open a trip card to print again.",
+        ]}
+      />
       {ready.error ? <p className="mt-4 text-sm text-[#c44b3c]">{ready.error}</p> : null}
+      {forceReady.error ? <p className="mt-4 text-sm text-[#c44b3c]">{forceReady.error}</p> : null}
       {exported.error ? <p className="mt-4 text-sm text-[#c44b3c]">{exported.error}</p> : null}
-      <ExportOps ready={ready.invoices} exported={exported.invoices} />
+      <ExportOps ready={ready.invoices} forceReady={forceReady.invoices} exported={exported.invoices} />
     </section>
   );
 }

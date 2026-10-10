@@ -7,7 +7,10 @@ import { createServiceClient } from "@/lib/supabase/admin";
 
 export async function hardDeleteTrip(tripId: string) {
   const service = createServiceClient();
+  const { data: asg } = await service.from("assignments").select("id").eq("trip_id", tripId);
+  const assignmentIds = (asg ?? []).map((a) => a.id);
   await service.from("invoices").delete().eq("trip_id", tripId);
+  if (assignmentIds.length) await service.from("invoices").delete().in("assignment_id", assignmentIds);
   await service.from("assignments").delete().eq("trip_id", tripId);
   await service.from("trip_cars").delete().eq("trip_id", tripId);
   await service.from("trips").delete().eq("id", tripId);

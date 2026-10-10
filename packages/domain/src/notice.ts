@@ -42,6 +42,6 @@ export function buildInvoiceNotice(
   return {
     title: "Report exported",
     subject: `RARIRO OPS: report exported — ${label}`,
-    body: `${label} has been exported. You can see Exported on trip history.`,
+    body: `${label} has been printed. You can see Exported on Past jobs.`,
   };
 }

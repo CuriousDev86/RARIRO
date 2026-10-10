@@ -2,7 +2,8 @@
  * RARIRO OPS — permission and completeness rules
  *
  * Call these from API routes and clients. Do not re-implement in UI.
- * Tests in tests/rules.test.ts are the executable spec for a commercial sale.
+ * Tests in tests/ are the executable spec. tests/ops-loop.test.ts is the job
+ * a field crew actually runs; if it fails, fix the product before the screens.
  */
 
 import {
@@ -19,18 +20,12 @@ export function hasExpenseSection(invoice: Pick<Invoice, "noExpenses" | "expense
   return invoice.noExpenses || invoice.expenses.length > 0;
 }
 
-export function driverEventsComplete(
-  invoice: Pick<Invoice, "ownerRole" | "events">,
-  options: { requireMileagePhotos: boolean },
-): boolean {
+export function driverEventsComplete(invoice: Pick<Invoice, "ownerRole" | "events">): boolean {
   if (invoice.ownerRole !== "driver") return true;
   return invoice.events.every((event) => {
     const hasTime = Boolean(event.occurredAt);
     const hasOdometer = event.odometer !== null && event.odometer !== undefined;
-    const hasPhoto = Boolean(event.mileagePhotoPath);
-    if (!hasTime || !hasOdometer) return false;
-    if (options.requireMileagePhotos && !hasPhoto) return false;
-    return true;
+    return hasTime && hasOdometer;
   });
 }
 
@@ -45,11 +40,10 @@ export function passengerEventsComplete(invoice: Pick<Invoice, "ownerRole" | "ev
 
 export function staffInvoiceComplete(
   invoice: Pick<Invoice, "noExpenses" | "expenses" | "ownerRole" | "events" | "ownerId" | "counterpartId">,
-  options: { requireMileagePhotos: boolean },
 ): boolean {
   if (!hasExpenseSection(invoice)) return false;
   if (invoice.counterpartId && invoice.counterpartId === invoice.ownerId) return false;
-  return driverEventsComplete(invoice, options) && passengerEventsComplete(invoice);
+  return driverEventsComplete(invoice) && passengerEventsComplete(invoice);
 }
 
 export function canCreateOwnInvoice(actor: Actor, assignment?: Assignment): boolean {
@@ -100,11 +94,7 @@ export function canEditInvoice(
   return invoice.status === InvoiceStatus.Draft || invoice.status === InvoiceStatus.Returned;
 }
 
-export function canSubmitForReview(
-  actor: Actor,
-  invoice: Invoice,
-  options: { requireMileagePhotos: boolean },
-): { ok: true } | { ok: false; reason: string } {
+export function canSubmitForReview(actor: Actor, invoice: Invoice): { ok: true } | { ok: false; reason: string } {
   if (!isFieldAccount(actor.accountRole) || invoice.ownerId !== actor.id) {
     return { ok: false, reason: "Only the owner can submit this invoice." };
   }
@@ -114,7 +104,7 @@ export function canSubmitForReview(
   if (invoice.status !== InvoiceStatus.Draft && invoice.status !== InvoiceStatus.Returned) {
     return { ok: false, reason: "Invoice cannot be submitted in its current status." };
   }
-  if (!staffInvoiceComplete(invoice, options)) {
+  if (!staffInvoiceComplete(invoice)) {
     return { ok: false, reason: "Invoice is incomplete." };
   }
   if (invoice.status === InvoiceStatus.Returned) {
@@ -146,6 +136,11 @@ export function canStandardExport(actor: Actor, invoice: Pick<Invoice, "origin" 
   );
 }
 
+/** Admin may remove an invoice they created. Field-filed reports cannot be deleted. */
+export function canDeleteAdminInvoice(actor: Actor, invoice: Pick<Invoice, "origin">): boolean {
+  return isAdmin(actor.accountRole) && invoice.origin === InvoiceOrigin.Admin;
+}
+
 export function canForceExport(actor: Actor, invoice: Pick<Invoice, "origin" | "status">): boolean {
   return (
     isAdmin(actor.accountRole) &&
@@ -166,10 +161,6 @@ export function nextStatusAfterExport(invoice: Pick<Invoice, "origin">): {
     status: InvoiceStatus.Exported,
     exportKind: invoice.origin === InvoiceOrigin.Admin ? ExportKind.Forced : ExportKind.Standard,
   };
-}
-
-export function canCreateUnlimitedInvoices(): boolean {
-  return true;
 }
 
 export function canCopyJourneyToPartnerDraft(params: {

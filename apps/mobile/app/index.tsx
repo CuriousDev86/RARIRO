@@ -1,6 +1,7 @@
 import { APP_NAME } from "@rariro/domain";
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
+import { colors, ui } from "../lib/ui";
 import { router } from "expo-router";
 import { supabase } from "../lib/supabase";
 
@@ -29,51 +30,36 @@ export default function LoginScreen() {
   }
 
   return (
-    <View style={styles.wrap}>
-      <Text style={styles.kicker}>{APP_NAME}</Text>
-      <Text style={styles.title}>Log in</Text>
-      <Text style={styles.sub}>No sign up. Your admin creates your account and first password.</Text>
+    <View style={[ui.wrap, { justifyContent: "center", marginTop: 0 }]}>
+      <Text style={ui.kicker}>{APP_NAME}</Text>
+      <Text style={[ui.title, { marginTop: 12 }]}>Field sign in</Text>
+      <Text style={ui.sub}>
+        This is the phone app for field staff. Your office creates your account and first password. There is no
+        sign-up.
+      </Text>
       <TextInput
         autoCapitalize="none"
         autoComplete="email"
         keyboardType="email-address"
         placeholder="Email"
-        placeholderTextColor="#8b9aab"
-        style={styles.input}
+        placeholderTextColor={colors.muted}
+        style={ui.input}
         value={email}
         onChangeText={setEmail}
       />
       <TextInput
         secureTextEntry
         placeholder="Password"
-        placeholderTextColor="#8b9aab"
-        style={styles.input}
+        placeholderTextColor={colors.muted}
+        style={ui.input}
         value={password}
         onChangeText={setPassword}
       />
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      <Pressable style={styles.button} onPress={onLogin} disabled={pending}>
-        <Text style={styles.buttonText}>{pending ? "Signing in…" : "Log in"}</Text>
+      {error ? <Text style={ui.error}>{error}</Text> : null}
+      <Pressable style={ui.button} onPress={onLogin} disabled={pending}>
+        <Text style={ui.buttonText}>{pending ? "Signing in…" : "Log in"}</Text>
       </Pressable>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flex: 1, padding: 24, justifyContent: "center", backgroundColor: "#0c1117" },
-  kicker: { color: "#c44b3c", letterSpacing: 3, fontSize: 12 },
-  title: { color: "#e8eef4", fontSize: 28, fontWeight: "600", marginTop: 12 },
-  sub: { color: "#8b9aab", marginTop: 8, marginBottom: 28, lineHeight: 20 },
-  input: {
-    borderWidth: 1,
-    borderColor: "#243041",
-    backgroundColor: "#151c24",
-    color: "#e8eef4",
-    borderRadius: 10,
-    padding: 14,
-    marginBottom: 12,
-  },
-  error: { color: "#c44b3c", marginBottom: 12 },
-  button: { backgroundColor: "#c44b3c", borderRadius: 10, padding: 14, alignItems: "center" },
-  buttonText: { color: "white", fontWeight: "600" },
-});

@@ -11,6 +11,7 @@ import {
   TripStatus,
   compareJobThenLeg,
   canAssignUserToTrip,
+  canAdminDeleteTrip,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   canRetractAssignment,
@@ -348,6 +349,20 @@ export async function discardIncompleteTrip(tripId: string): Promise<{ ok: true 
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not discard trip." };
+  }
+}
+
+/** Remove a leftover trip (including closed test jobs). Live jobs must be forfeited first. */
+export async function deleteTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
+    const check = canAdminDeleteTrip(rows ?? []);
+    if (!check.ok) return { ok: false, error: check.reason };
+    await hardDeleteTrip(tripId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not delete trip." };
   }
 }
 

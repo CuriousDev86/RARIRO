@@ -7,8 +7,8 @@
  * Owner is always listed first. Lead/rear car titles come from the trip
  * (one-car trips only show Rear). Hours = first event time → last event time.
  *
- * Mileage photos: required for drivers in a later slice (requireMileagePhotos).
- * Follow-on: hourly rate / payment block, Google Sheets, camera capture.
+ * Pay: hours × the owner’s hourly rate (set by admin on People). Mileage photos
+ * are not used.
  */
 
 import { CarPosition, formatJobDate } from "./trip";
@@ -53,7 +53,6 @@ export type InvoiceEvent = {
   location: string | null;
   occurredAt: string | null;
   odometer: number | null;
-  mileagePhotoPath: string | null;
 };
 
 export type ExpenseLine = {
@@ -90,6 +89,8 @@ export type Invoice = {
   returnReason: string | null;
   exportKind: ExportKind | null;
   exportedAt: string | null;
+  /** GBP per hour, copied from the owner’s profile when the report is filed. */
+  hourlyRate: number | null;
 };
 
 export const DEFAULT_TRANSIT_EVENTS = [
@@ -101,9 +102,6 @@ export const DEFAULT_TRANSIT_EVENTS = [
   "UK team at home base",
 ] as const;
 
-/** @deprecated Use DEFAULT_TRANSIT_EVENTS */
-export const DEFAULT_DRIVER_EVENTS = DEFAULT_TRANSIT_EVENTS;
-
 export function defaultInvoiceTitle(params: {
   jobDate?: string | null;
   leg?: number | null;
@@ -114,9 +112,21 @@ export function defaultInvoiceTitle(params: {
     formatJobDate(params.jobDate) !== "No date" ? formatJobDate(params.jobDate) : null,
     params.leg ? `Leg ${params.leg}` : null,
     params.reference?.trim() || null,
-    params.route?.trim() || null,
   ].filter((p): p is string => Boolean(p));
   return parts.join(" · ");
+}
+
+/** Title without the route — route is shown on its own line under the heading. */
+export function displayInvoiceTitle(
+  title: string | null | undefined,
+  params: { jobDate?: string | null; leg?: number | null; reference?: string | null; route?: string | null },
+): string {
+  const raw = title?.trim() || defaultInvoiceTitle(params);
+  const route = params.route?.trim();
+  if (route && raw.endsWith(` · ${route}`)) {
+    return raw.slice(0, raw.length - ` · ${route}`.length);
+  }
+  return raw;
 }
 
 export function displayStatus(status: InvoiceStatus): string {
@@ -165,6 +175,25 @@ export function hoursFromEvents(events: Pick<InvoiceEvent, "occurredAt">[]): num
   return Math.round(hours * 100) / 100;
 }
 
+/** Journey miles from first to last odometer reading in event order. */
+export function milesFromEvents(events: Pick<InvoiceEvent, "odometer">[]): number | null {
+  const readings = events
+    .map((e) => e.odometer)
+    .filter((n): n is number => n != null && Number.isFinite(n));
+  if (readings.length < 2) return null;
+  const miles = readings[readings.length - 1] - readings[0];
+  if (miles < 0) return null;
+  return Math.round(miles * 100) / 100;
+}
+
+/** Time pay = hours × hourly rate. Missing hours or rate means no time pay. */
+export function timePay(hours: number | null, hourlyRate: number | null): number | null {
+  if (hours == null || hourlyRate == null || !Number.isFinite(hours) || !Number.isFinite(hourlyRate) || hourlyRate < 0) {
+    return null;
+  }
+  return Math.round(hours * hourlyRate * 100) / 100;
+}
+
 export function serializeForCompare(
   invoice: Pick<
     Invoice,
@@ -189,7 +218,6 @@ export function serializeForCompare(
       location: e.location,
       occurredAt: e.occurredAt,
       odometer: e.odometer,
-      mileagePhotoPath: e.mileagePhotoPath,
     })),
   });
 }

@@ -1,8 +1,8 @@
 import { Text, View } from "react-native";
 
 const tones: Record<string, { bg: string; fg: string; label: string }> = {
-  pending_accept: { bg: "#3a1c18", fg: "#f0a090", label: "Awaiting accept" },
-  accepted: { bg: "#2a2418", fg: "#e0c070", label: "Pending" },
+  pending_accept: { bg: "#3a1c18", fg: "#f0a090", label: "To accept" },
+  accepted: { bg: "#2a2418", fg: "#e0c070", label: "Accepted" },
   live: { bg: "#173322", fg: "#7dcca0", label: "Live" },
   completed: { bg: "#173322", fg: "#7dcca0", label: "Completed" },
   forfeited: { bg: "#2a2f38", fg: "#8b9aab", label: "Forfeited" },
@@ -15,6 +15,7 @@ const tones: Record<string, { bg: string; fg: string; label: string }> = {
   invoice_returned: { bg: "#3a1c18", fg: "#f0a090", label: "Returned" },
   invoice_exported: { bg: "#173322", fg: "#7dcca0", label: "Exported" },
   unread: { bg: "#3a1c18", fg: "#f0a090", label: "Unread" },
+  admin_invoice: { bg: "#2a2418", fg: "#e0c070", label: "Admin" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

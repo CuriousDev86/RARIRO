@@ -39,7 +39,7 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
   const [{ data: trip }, { data: car }, { data: profile }, { data: others }] = await Promise.all([
     supabase.from("trips").select("id, reference, leg, route, job_date").eq("id", asg.trip_id).single(),
     supabase.from("trip_cars").select("position").eq("id", asg.car_id).single(),
-    supabase.from("profiles").select("full_name").eq("id", userId).single(),
+    supabase.from("profiles").select("full_name, hourly_rate").eq("id", userId).single(),
     supabase
       .from("assignments")
       .select("user_id, trip_role")
@@ -80,6 +80,7 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
         route: trip.route,
       }),
       no_expenses: false,
+      hourly_rate: profile.hourly_rate != null ? Number(profile.hourly_rate) : null,
       created_by: userId,
     })
     .select("id")

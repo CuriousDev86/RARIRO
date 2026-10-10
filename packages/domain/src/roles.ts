@@ -50,6 +50,20 @@ export function canCreateAccount(actor: AccountRole, _target: AccountRole): bool
   return isAdmin(actor);
 }
 
+/** Admin may change a field user's name and login email. Field users cannot. */
+export function canUpdateAccountIdentity(params: {
+  actor: Actor;
+  target: { accountRole: AccountRole };
+}): { ok: true } | { ok: false; reason: string } {
+  if (!isAdmin(params.actor.accountRole)) {
+    return { ok: false, reason: "Only an admin can change a name or email." };
+  }
+  if (params.target.accountRole !== AccountRole.Field) {
+    return { ok: false, reason: "Change field accounts here. Admin logins stay as they are." };
+  }
+  return { ok: true };
+}
+
 /** Admin may remove a login. They cannot remove themselves or the last admin. */
 export function canDeleteAccount(params: {
   actor: Actor;

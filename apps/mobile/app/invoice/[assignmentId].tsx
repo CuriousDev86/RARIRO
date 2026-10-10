@@ -3,29 +3,48 @@ import {
   InvoiceStatus,
   TripRole,
   canSubmitForReview,
-  defaultInvoiceTitle,
+  combineEventDateTime,
+  displayInvoiceTitle,
   formatJobDate,
+  hoursFromEvents,
+  milesFromEvents,
+  timePay,
   serializeForCompare,
+  splitOccurredAt,
   type Invoice,
 } from "@rariro/domain";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { leaveDetail } from "../../lib/nav";
 import { InvoiceStatusBadge } from "../../lib/status-badge";
+import { colors, ui } from "../../lib/ui";
 import { supabase } from "../../lib/supabase";
 
 type EventRow = {
   id: string;
   label: string;
   location: string | null;
-  occurred_at: string | null;
+  occurred_date: string;
+  occurred_time: string;
   odometer: number | null;
 };
 
 type ExpenseRow = {
   id: string;
-  occurred_at: string | null;
+  occurred_date: string;
+  occurred_time: string;
   details: string;
   location: string | null;
   amount: string;
@@ -41,89 +60,6 @@ function parsePoundAmount(value: string): number {
 function allowPoundDraft(value: string): boolean {
   const cleaned = value.replace(/^£/, "").replace(/,/g, "");
   return cleaned === "" || /^\d*\.?\d{0,2}$/.test(cleaned);
-}
-
-function parseClock(value: string): { hours: number; minutes: number } | null {
-  const match = value.trim().match(/^(\d{1,2})[:.](\d{2})(?::(\d{2}))?$/);
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours > 23 || minutes > 59) return null;
-  return { hours, minutes };
-}
-
-function addDays(isoDate: string, days: number): string {
-  const [year, month, day] = isoDate.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month - 1, day + days));
-  return next.toISOString().slice(0, 10);
-}
-
-function padClock(hours: number, minutes: number): string {
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:00`;
-}
-
-/** UK 09/10/2026 or ISO 2026-10-09. */
-function parseOptionalDate(value: string): string | null {
-  const iso = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  const uk = value.trim().match(/^(\d{1,2})[/.\\-](\d{1,2})[/.\\-](\d{4})$/);
-  if (!uk) return null;
-  const day = Number(uk[1]);
-  const month = Number(uk[2]);
-  const year = Number(uk[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
-
-function formatUkDateTime(isoDate: string, hours: number, minutes: number): string {
-  const [year, month, day] = isoDate.split("-");
-  return `${day}/${month}/${year} ${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
-}
-
-/** Time-only uses the job date. Optional date: 09/10/2026 04:09. Overnight roll only when the date is omitted. */
-function toTimestamp(value: string | null, jobDate: string | null, previousIso: string | null): string | null {
-  if (!value?.trim()) return null;
-  const raw = value.trim().replace(",", " ");
-  const withDate = raw.match(/^(.+?)\s+(\d{1,2}[:.]\d{2}(?::\d{2})?)$/);
-  if (withDate) {
-    const day = parseOptionalDate(withDate[1]);
-    const clock = parseClock(withDate[2]);
-    if (day && clock) return `${day}T${padClock(clock.hours, clock.minutes)}`;
-  }
-  const clock = parseClock(raw);
-  if (clock) {
-    const day = jobDate && /^\d{4}-\d{2}-\d{2}/.test(jobDate) ? jobDate.slice(0, 10) : new Date().toISOString().slice(0, 10);
-    const time = padClock(clock.hours, clock.minutes);
-    let iso = `${day}T${time}`;
-    if (previousIso) {
-      const prev = Date.parse(previousIso);
-      const cur = Date.parse(iso);
-      if (!Number.isNaN(prev) && !Number.isNaN(cur) && cur < prev) {
-        iso = `${addDays(day, 1)}T${time}`;
-      }
-    }
-    return iso;
-  }
-  const v = raw.replace(" ", "T");
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return `${v}:00`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) return v;
-  return null;
-}
-
-function displayTime(value: string | null, _jobDate: string | null): string {
-  if (!value) return "";
-  const t = value.trim();
-  if (parseClock(t)) {
-    const clock = parseClock(t)!;
-    return `${String(clock.hours).padStart(2, "0")}:${String(clock.minutes).padStart(2, "0")}`;
-  }
-  const iso = t.replace(" ", "T");
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(iso)) return t;
-  const datePart = iso.slice(0, 10);
-  const timePart = iso.slice(11, 16);
-  const [hours, minutes] = timePart.split(":").map(Number);
-  if (!datePart || Number.isNaN(hours) || Number.isNaN(minutes)) return t;
-  return formatUkDateTime(datePart, hours, minutes);
 }
 
 function snapshotString(value: unknown): string | null {
@@ -148,6 +84,7 @@ export default function InvoiceScreen() {
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
   const [linkedAssignmentId, setLinkedAssignmentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hourlyRate, setHourlyRate] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -158,7 +95,7 @@ export default function InvoiceScreen() {
     const { data: byAssignment } = await supabase
       .from("invoices")
       .select(
-        "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg",
+        "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate",
       )
       .eq("assignment_id", assignmentId)
       .eq("owner_id", session.session.user.id)
@@ -168,7 +105,7 @@ export default function InvoiceScreen() {
       : await supabase
           .from("invoices")
           .select(
-            "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg",
+            "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate",
           )
           .eq("id", assignmentId)
           .eq("owner_id", session.session.user.id)
@@ -185,14 +122,14 @@ export default function InvoiceScreen() {
     setNoExpenses(invoice.no_expenses);
     setHeader(`${invoice.owner_name} · ${invoice.trip_reference ?? ""}`);
     setJobDate(invoice.job_date);
+    setHourlyRate(invoice.hourly_rate != null ? Number(invoice.hourly_rate) : null);
     setTitle(
-      invoice.title?.trim() ||
-        defaultInvoiceTitle({
-          jobDate: invoice.job_date,
-          leg: invoice.trip_leg,
-          reference: invoice.trip_reference,
-          route: invoice.route,
-        }),
+      displayInvoiceTitle(invoice.title, {
+        jobDate: invoice.job_date,
+        leg: invoice.trip_leg,
+        reference: invoice.trip_reference,
+        route: invoice.route,
+      }),
     );
     if (invoice.assignment_id) {
       const { data: asg } = await supabase
@@ -209,20 +146,33 @@ export default function InvoiceScreen() {
       .select("id, label, location, occurred_at, odometer")
       .eq("invoice_id", invoice.id)
       .order("sort_order");
-    setEvents(ev ?? []);
+    setEvents(
+      (ev ?? []).map((row) => {
+        const stamp = splitOccurredAt(row.occurred_at, invoice.job_date);
+        return {
+          ...row,
+          occurred_date: stamp.date,
+          occurred_time: stamp.time,
+        };
+      }),
+    );
     const { data: ex } = await supabase
       .from("expenses")
       .select("id, occurred_at, details, location, amount")
       .eq("invoice_id", invoice.id)
       .order("created_at");
     setExpenses(
-      (ex ?? []).map((row) => ({
-        id: row.id,
-        occurred_at: row.occurred_at,
-        details: row.details,
-        location: row.location,
-        amount: row.amount == null || row.amount === "" ? "" : Number(row.amount).toFixed(2),
-      })),
+      (ex ?? []).map((row) => {
+        const stamp = splitOccurredAt(row.occurred_at, invoice.job_date);
+        return {
+          id: row.id,
+          occurred_date: stamp.date,
+          occurred_time: stamp.time,
+          details: row.details,
+          location: row.location,
+          amount: row.amount == null || row.amount === "" ? "" : Number(row.amount).toFixed(2),
+        };
+      }),
     );
   }, [assignmentId]);
 
@@ -235,24 +185,20 @@ export default function InvoiceScreen() {
   }
 
   async function persistEvents() {
-    let previous: string | null = null;
     for (const row of events) {
-      const occurredAt = toTimestamp(row.occurred_at, jobDate, previous);
-      if (row.occurred_at?.trim() && !occurredAt) {
-        return `Use 04:09, or add a date like 09/10/2026 04:09. Time-only uses the job date (${jobDate ?? "today"}).`;
-      }
+      const stamp = combineEventDateTime(row.occurred_date, row.occurred_time, jobDate);
+      if (!stamp.ok) return stamp.reason;
       const { error } = await supabase
         .from("invoice_events")
         .update({
           location: row.location,
-          occurred_at: occurredAt,
+          occurred_at: stamp.iso,
           odometer: row.odometer,
         })
         .eq("id", row.id)
         .select("id")
         .maybeSingle();
       if (error) return error.message;
-      if (occurredAt) previous = occurredAt;
     }
     return null;
   }
@@ -269,12 +215,13 @@ export default function InvoiceScreen() {
     const next: ExpenseRow[] = [];
     for (const row of expenses) {
       if (!row.details.trim() && !parsePoundAmount(row.amount)) continue;
-      const occurredAt = row.occurred_at?.trim() ? toTimestamp(row.occurred_at, jobDate, null) : null;
+      const stamp = combineEventDateTime(row.occurred_date, row.occurred_time, jobDate);
+      if (!stamp.ok) return stamp.reason;
       const payload = {
         details: row.details.trim() || "Expense",
         location: row.location,
         amount: parsePoundAmount(row.amount),
-        occurred_at: occurredAt,
+        occurred_at: stamp.iso,
       };
       if (row.id.startsWith("tmp-")) {
         const { data, error } = await supabase
@@ -283,11 +230,11 @@ export default function InvoiceScreen() {
           .select("id")
           .single();
         if (error || !data) return error?.message ?? "Could not save an expense.";
-        next.push({ ...row, id: data.id, occurred_at: occurredAt });
+        next.push({ ...row, id: data.id });
       } else {
         const { error } = await supabase.from("expenses").update(payload).eq("id", row.id);
         if (error) return error.message;
-        next.push({ ...row, occurred_at: occurredAt });
+        next.push(row);
       }
     }
     setExpenses(next);
@@ -337,7 +284,7 @@ export default function InvoiceScreen() {
     const { error } = await supabase.rpc("copy_journey_to_partner_draft", { p_from_invoice: invoiceId });
     setBusy(false);
     setMessageOk(!error);
-    setMessage(error?.message ?? "Journey copied onto the driver’s draft. Expenses were not copied.");
+    setMessage(error?.message ?? "Journey copied onto the driver’s draft. A partial draft is enough. Expenses were not copied.");
   }
 
   function confirmSubmit() {
@@ -392,41 +339,42 @@ export default function InvoiceScreen() {
       jobDate: invoice.job_date,
       title: title.trim(),
       noExpenses,
-      expenses: expenses.map((e) => ({
-        id: e.id,
-        occurredAt: e.occurred_at,
-        details: e.details,
-        location: e.location,
-        amount: parsePoundAmount(e.amount),
-      })),
-      events: events.reduce<Invoice["events"]>((list, e) => {
-        const occurredAt = toTimestamp(e.occurred_at, jobDate, list.at(-1)?.occurredAt ?? null);
-        list.push({
+      expenses: expenses.map((e) => {
+        const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
+        return {
+          id: e.id,
+          occurredAt: stamp.ok ? stamp.iso : null,
+          details: e.details,
+          location: e.location,
+          amount: parsePoundAmount(e.amount),
+        };
+      }),
+      events: events.map((e) => {
+        const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
+        return {
           id: e.id,
           label: e.label,
           location: e.location,
-          occurredAt,
+          occurredAt: stamp.ok ? stamp.iso : null,
           odometer: e.odometer,
-          mileagePhotoPath: null,
-        });
-        return list;
-      }, []),
+        };
+      }),
       lastSubmittedSnapshot: snapshotString(invoice.last_submitted_snapshot),
       returnReason: null,
       exportKind: null,
       exportedAt: null,
+      hourlyRate,
     };
-    const check = canSubmitForReview(
-      { id: session.session.user.id, accountRole: AccountRole.Field },
-      mapped,
-      { requireMileagePhotos: false },
-    );
+    const check = canSubmitForReview({ id: session.session.user.id, accountRole: AccountRole.Field }, mapped);
     if (!check.ok) {
       setBusy(false);
       setMessageOk(false);
       setMessage(check.reason);
       return;
     }
+    const { data: rateRow } = await supabase.from("profiles").select("hourly_rate").eq("id", session.session.user.id).maybeSingle();
+    const rate = rateRow?.hourly_rate != null ? Number(rateRow.hourly_rate) : hourlyRate;
+    mapped.hourlyRate = rate;
     const snapshot = JSON.parse(serializeForCompare(mapped)) as Record<string, unknown>;
     const { data: updated, error } = await supabase
       .from("invoices")
@@ -474,47 +422,76 @@ export default function InvoiceScreen() {
 
   const editable = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
   const isPassenger = ownerRole === TripRole.Passenger;
+  const hours = hoursFromEvents(
+    events.map((e) => {
+      const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
+      return { occurredAt: stamp.ok ? stamp.iso : null };
+    }),
+  );
+  const miles = milesFromEvents(events.map((e) => ({ odometer: e.odometer })));
+  const pay = timePay(hours, hourlyRate);
 
   return (
-    <ScrollView style={styles.wrap} contentContainerStyle={{ paddingBottom: 40 }}>
-      <Text style={styles.sub}>
-        {formatJobDate(jobDate)} · {header}
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <ScrollView style={ui.wrap} contentContainerStyle={{ paddingBottom: 40 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      <Text style={ui.kicker}>{formatJobDate(jobDate)}</Text>
+      <Text style={[ui.cardTitle, { marginTop: 8 }]}>{header}</Text>
+      <Text style={ui.sub}>
+        This is your transit report. Fill times and places, then send it for review. Date is DD:MM:YY. Time is HH:MM.
       </Text>
-      <View style={{ marginVertical: 12 }}>
+      <View style={{ marginBottom: 12 }}>
         <InvoiceStatusBadge status={status} />
       </View>
-      <Text style={styles.cardTitle}>Invoice title</Text>
+      <Text style={ui.fieldLabel}>Invoice title</Text>
       <TextInput
-        style={styles.input}
-        placeholder="Date · Leg · reference · route"
-        placeholderTextColor="#8b9aab"
+        style={ui.input}
+        placeholder="Date · Leg · reference"
+        placeholderTextColor={colors.muted}
         editable={editable}
         value={title}
         onChangeText={setTitle}
       />
       {events.map((row) => (
-        <View key={row.id} style={styles.card}>
-          <Text style={styles.cardTitle}>{row.label}</Text>
+        <View key={row.id} style={ui.card}>
+          <Text style={[ui.cardTitle, { marginTop: 0, marginBottom: 8 }]}>{row.label}</Text>
+          <Text style={ui.fieldLabel}>Location</Text>
           <TextInput
-            style={styles.input}
+            style={ui.input}
             placeholder="Location"
-            placeholderTextColor="#8b9aab"
+            placeholderTextColor={colors.muted}
             editable={editable}
             value={row.location ?? ""}
             onChangeText={(location) => patchEvent(row.id, { location })}
           />
+          <View style={styles.stampRow}>
+            <View style={styles.stampField}>
+              <Text style={ui.fieldLabel}>Date (DD:MM:YY)</Text>
+              <TextInput
+                style={ui.input}
+                placeholder="DD:MM:YY"
+                placeholderTextColor={colors.muted}
+                editable={editable}
+                value={row.occurred_date}
+                onChangeText={(occurred_date) => patchEvent(row.id, { occurred_date })}
+              />
+            </View>
+            <View style={styles.stampField}>
+              <Text style={ui.fieldLabel}>Time (HH:MM)</Text>
+              <TextInput
+                style={ui.input}
+                placeholder="HH:MM"
+                placeholderTextColor={colors.muted}
+                editable={editable}
+                value={row.occurred_time}
+                onChangeText={(occurred_time) => patchEvent(row.id, { occurred_time })}
+              />
+            </View>
+          </View>
+          <Text style={ui.fieldLabel}>Odometer</Text>
           <TextInput
-            style={styles.input}
-            placeholder="04:09 or 09/10/2026 04:09"
-            placeholderTextColor="#8b9aab"
-            editable={editable}
-            value={displayTime(row.occurred_at, jobDate)}
-            onChangeText={(occurred_at) => patchEvent(row.id, { occurred_at: occurred_at || null })}
-          />
-          <TextInput
-            style={styles.input}
+            style={ui.input}
             placeholder="Odometer"
-            placeholderTextColor="#8b9aab"
+            placeholderTextColor={colors.muted}
             editable={editable}
             keyboardType="numeric"
             value={row.odometer != null ? String(row.odometer) : ""}
@@ -522,8 +499,20 @@ export default function InvoiceScreen() {
           />
         </View>
       ))}
+      {hours != null || miles != null || hourlyRate != null ? (
+        <Text style={ui.sub}>
+          {[
+            hours != null ? `Hours ${hours}` : null,
+            miles != null ? `Miles ${miles}` : null,
+            hourlyRate != null ? `Rate £${hourlyRate.toFixed(2)}/hr` : "No hourly rate on file",
+            pay != null ? `Time pay £${pay.toFixed(2)}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      ) : null}
       <View style={styles.row}>
-        <Text style={styles.sub}>No expenses</Text>
+        <Text style={ui.sub}>No expenses</Text>
         <Switch
           value={noExpenses}
           disabled={!editable}
@@ -535,13 +524,13 @@ export default function InvoiceScreen() {
       </View>
       {!noExpenses ? (
         <>
-          <Text style={styles.cardTitle}>Your expenses (not shared with your crewmate)</Text>
+          <Text style={ui.fieldLabel}>Your expenses (not shared with your crewmate)</Text>
           {expenses.map((row) => (
-            <View key={row.id} style={styles.card}>
+            <View key={row.id} style={ui.card}>
               <TextInput
-                style={styles.input}
+                style={ui.input}
                 placeholder="What it was"
-                placeholderTextColor="#8b9aab"
+                placeholderTextColor={colors.muted}
                 editable={editable}
                 value={row.details}
                 onChangeText={(details) =>
@@ -549,31 +538,49 @@ export default function InvoiceScreen() {
                 }
               />
               <TextInput
-                style={styles.input}
+                style={ui.input}
                 placeholder="Location"
-                placeholderTextColor="#8b9aab"
+                placeholderTextColor={colors.muted}
                 editable={editable}
                 value={row.location ?? ""}
                 onChangeText={(location) =>
                   setExpenses((list) => list.map((e) => (e.id === row.id ? { ...e, location } : e)))
                 }
               />
-              <TextInput
-                style={styles.input}
-                placeholder="04:09 or 09/10/2026 04:09"
-                placeholderTextColor="#8b9aab"
-                editable={editable}
-                value={displayTime(row.occurred_at, jobDate)}
-                onChangeText={(occurred_at) =>
-                  setExpenses((list) => list.map((e) => (e.id === row.id ? { ...e, occurred_at: occurred_at || null } : e)))
-                }
-              />
+              <View style={styles.stampRow}>
+                <View style={styles.stampField}>
+                  <Text style={ui.fieldLabel}>Date (DD:MM:YY)</Text>
+                  <TextInput
+                    style={ui.input}
+                    placeholder="DD:MM:YY"
+                    placeholderTextColor={colors.muted}
+                    editable={editable}
+                    value={row.occurred_date}
+                    onChangeText={(occurred_date) =>
+                      setExpenses((list) => list.map((e) => (e.id === row.id ? { ...e, occurred_date } : e)))
+                    }
+                  />
+                </View>
+                <View style={styles.stampField}>
+                  <Text style={ui.fieldLabel}>Time (HH:MM)</Text>
+                  <TextInput
+                    style={ui.input}
+                    placeholder="HH:MM"
+                    placeholderTextColor={colors.muted}
+                    editable={editable}
+                    value={row.occurred_time}
+                    onChangeText={(occurred_time) =>
+                      setExpenses((list) => list.map((e) => (e.id === row.id ? { ...e, occurred_time } : e)))
+                    }
+                  />
+                </View>
+              </View>
               <View style={styles.amountRow}>
                 <Text style={styles.pound}>£</Text>
                 <TextInput
-                  style={[styles.input, styles.amountInput]}
+                  style={[ui.input, styles.amountInput]}
                   placeholder="0.00"
-                  placeholderTextColor="#8b9aab"
+                  placeholderTextColor={colors.muted}
                   editable={editable}
                   keyboardType="decimal-pad"
                   inputMode="decimal"
@@ -589,85 +596,64 @@ export default function InvoiceScreen() {
                 <Pressable
                   onPress={() => setExpenses((list) => list.filter((e) => e.id !== row.id))}
                 >
-                  <Text style={styles.linkText}>Remove</Text>
+                  <Text style={ui.linkText}>Remove</Text>
                 </Pressable>
               ) : null}
             </View>
           ))}
           {editable ? (
             <Pressable
-              style={styles.secondary}
-              onPress={() =>
+              style={ui.secondary}
+              onPress={() => {
+                const stamp = splitOccurredAt(null, jobDate);
                 setExpenses((list) => [
                   ...list,
-                  { id: `tmp-${Date.now()}`, occurred_at: null, details: "", location: null, amount: "" },
-                ])
-              }
+                  { id: `tmp-${Date.now()}`, occurred_date: stamp.date, occurred_time: "", details: "", location: null, amount: "" },
+                ]);
+              }}
             >
-              <Text style={styles.secondaryText}>Add expense</Text>
+              <Text style={ui.secondaryText}>Add expense</Text>
             </Pressable>
           ) : null}
         </>
       ) : null}
-      {message ? <Text style={messageOk ? styles.msg : styles.error}>{message}</Text> : null}
+      {message ? <Text style={messageOk ? ui.msg : ui.error}>{message}</Text> : null}
       {editable ? (
         <>
-          <Pressable style={styles.secondary} onPress={saveDraft} disabled={busy}>
-            <Text style={styles.secondaryText}>{busy ? "Saving…" : "Save draft"}</Text>
+          <Pressable style={ui.secondary} onPress={saveDraft} disabled={busy}>
+            <Text style={ui.secondaryText}>{busy ? "Saving…" : "Save draft"}</Text>
           </Pressable>
           {isPassenger && linkedAssignmentId ? (
-            <Pressable style={styles.secondary} onPress={saveToDriver} disabled={busy}>
-              <Text style={styles.secondaryText}>Save journey to driver’s draft</Text>
+            <Pressable style={ui.secondary} onPress={saveToDriver} disabled={busy}>
+              <Text style={ui.secondaryText}>Copy times to the driver’s report</Text>
             </Pressable>
           ) : null}
-          <Pressable style={styles.button} onPress={confirmSubmit} disabled={busy}>
-            <Text style={styles.buttonText}>Submit for review</Text>
+          <Pressable style={ui.button} onPress={confirmSubmit} disabled={busy}>
+            <Text style={ui.buttonText}>Submit for review</Text>
           </Pressable>
         </>
       ) : null}
       {assignmentStatus === "live" ? (
-        <Pressable style={[styles.button, { marginTop: 10 }]} onPress={completeJob} disabled={busy}>
-          <Text style={styles.buttonText}>Complete job</Text>
+        <Pressable style={ui.button} onPress={completeJob} disabled={busy}>
+          <Text style={ui.buttonText}>Complete job</Text>
         </Pressable>
       ) : null}
       {assignmentStatus === "completed" && status === InvoiceStatus.Returned ? (
-        <Text style={styles.sub}>This job is complete. Finish the returned report here, then resubmit.</Text>
+        <Text style={ui.sub}>This job is complete. Finish the returned report here, then resubmit.</Text>
       ) : null}
-      <Pressable style={styles.link} onPress={leaveDetail}>
-        <Text style={styles.linkText}>Your trips</Text>
+      <Pressable style={ui.link} onPress={() => leaveDetail()}>
+        <Text style={ui.linkText}>Back</Text>
       </Pressable>
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, padding: 24, backgroundColor: "#0c1117" },
-  sub: { color: "#8b9aab", marginTop: 4 },
-  status: { color: "#c44b3c", marginVertical: 12 },
-  card: { borderWidth: 1, borderColor: "#243041", backgroundColor: "#151c24", borderRadius: 12, padding: 12, marginBottom: 10 },
-  cardTitle: { color: "#e8eef4", fontWeight: "600", marginBottom: 8 },
-  input: {
-    borderWidth: 1,
-    borderColor: "#243041",
-    color: "#e8eef4",
-    borderRadius: 8,
-    padding: 10,
-    marginBottom: 8,
-  },
-  amountRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 8,
-  },
-  pound: { color: "#e8eef4", fontSize: 18, fontWeight: "600", marginRight: 8 },
+  stampRow: { flexDirection: "row", gap: 10 },
+  stampField: { flex: 1 },
+  amountRow: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
+  pound: { color: colors.text, fontSize: 18, fontWeight: "600", marginRight: 8 },
   amountInput: { flex: 1, marginBottom: 0 },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginVertical: 12 },
-  msg: { color: "#3d9a6a", marginBottom: 12 },
-  error: { color: "#c44b3c", marginBottom: 12 },
-  secondary: { borderWidth: 1, borderColor: "#243041", borderRadius: 10, padding: 14, alignItems: "center", marginBottom: 10 },
-  secondaryText: { color: "#e8eef4", fontWeight: "600" },
-  button: { backgroundColor: "#c44b3c", borderRadius: 10, padding: 14, alignItems: "center" },
-  buttonText: { color: "white", fontWeight: "600" },
-  link: { marginTop: 16 },
-  linkText: { color: "#c44b3c", fontWeight: "600" },
 });

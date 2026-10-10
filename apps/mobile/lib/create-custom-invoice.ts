@@ -4,23 +4,16 @@ import {
   TripRole,
   canCreateCustomInvoice,
   defaultInvoiceTitle,
+  parseEventDate,
 } from "@rariro/domain";
 import { supabase } from "./supabase";
 
 function parseJobDate(raw: string): { ok: true; value: string | null } | { ok: false; error: string } {
   const value = raw.trim();
   if (!value) return { ok: true, value: null };
-  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return { ok: true, value: `${iso[1]}-${iso[2]}-${iso[3]}` };
-  const uk = value.match(/^(\d{1,2})[/.\\-](\d{1,2})[/.\\-](\d{4})$/);
-  if (!uk) return { ok: false, error: "Use the job date as 09/10/2026." };
-  const day = Number(uk[1]);
-  const month = Number(uk[2]);
-  const year = Number(uk[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    return { ok: false, error: "Use the job date as 09/10/2026." };
-  }
-  return { ok: true, value: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` };
+  const parsed = parseEventDate(value);
+  if (!parsed) return { ok: false, error: "Use the job date as DD:MM:YY." };
+  return { ok: true, value: parsed };
 }
 
 function abortAfter(ms: number): { signal: AbortSignal; cancel: () => void } {
@@ -58,7 +51,7 @@ export async function createCustomInvoice(params: {
   try {
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
-      .select("full_name")
+      .select("full_name, hourly_rate")
       .eq("id", params.userId)
       .abortSignal(wait.signal)
       .single();
@@ -87,6 +80,7 @@ export async function createCustomInvoice(params: {
         trip_leg: params.leg || null,
         title,
         no_expenses: false,
+        hourly_rate: profile.hourly_rate != null ? Number(profile.hourly_rate) : null,
         created_by: params.userId,
       })
       .select("id")

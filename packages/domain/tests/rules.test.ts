@@ -9,7 +9,9 @@ import {
   canChangeAccountRole,
   canCreateAccount,
   canDeleteAccount,
+  canUpdateAccountIdentity,
   canCreateCustomInvoice,
+  canDeleteAdminInvoice,
   canCreateOwnInvoice,
   canEditInvoice,
   canForceExport,
@@ -19,11 +21,14 @@ import {
   canDismissBacklogInvoice,
   canSubmitForReview,
   defaultInvoiceTitle,
+  displayInvoiceTitle,
   canViewHistoryInvoice,
   canViewWorkingInvoice,
   crewDisplayOrder,
   exportHistoryLabel,
   hoursFromEvents,
+  milesFromEvents,
+  timePay,
   nextStatusAfterExport,
   serializeForCompare,
   staffInvoiceComplete,
@@ -59,13 +64,13 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
         location: "Dover",
         occurredAt: "2026-09-25T19:33:00Z",
         odometer: 111564,
-        mileagePhotoPath: "photos/1.jpg",
       },
     ],
     lastSubmittedSnapshot: null,
     returnReason: null,
     exportKind: null,
     exportedAt: null,
+    hourlyRate: 18,
     ...overrides,
   };
 }
@@ -125,22 +130,22 @@ describe("accounts", () => {
       }),
     ).toEqual({ ok: false, reason: "Only an admin can delete an account." });
   });
+
+  it("lets an admin change a field user's name and email, not another field user or an admin login", () => {
+    expect(canUpdateAccountIdentity({ actor: admin, target: { accountRole: AccountRole.Field } })).toEqual({ ok: true });
+    expect(canUpdateAccountIdentity({ actor: fieldUser, target: { accountRole: AccountRole.Field } }).ok).toBe(false);
+    expect(canUpdateAccountIdentity({ actor: admin, target: { accountRole: AccountRole.Admin } }).ok).toBe(false);
+  });
 });
 
 describe("staff completeness", () => {
   it("requires expenses or an explicit no-expenses declaration", () => {
-    expect(staffInvoiceComplete(invoice({ noExpenses: false, expenses: [] }), { requireMileagePhotos: true })).toBe(
-      false,
-    );
-    expect(staffInvoiceComplete(invoice({ noExpenses: true, expenses: [] }), { requireMileagePhotos: true })).toBe(
-      true,
-    );
-    expect(
-      staffInvoiceComplete(invoice({ noExpenses: true, counterpartId: null }), { requireMileagePhotos: false }),
-    ).toBe(true);
+    expect(staffInvoiceComplete(invoice({ noExpenses: false, expenses: [] }))).toBe(false);
+    expect(staffInvoiceComplete(invoice({ noExpenses: true, expenses: [] }))).toBe(true);
+    expect(staffInvoiceComplete(invoice({ noExpenses: true, counterpartId: null }))).toBe(true);
   });
 
-  it("does not require mileage photos on passenger invoices", () => {
+  it("treats passenger and driver reports the same for times and odometer", () => {
     const passenger = invoice({
       ownerRole: TripRole.Passenger,
       ownerId: "user-2",
@@ -152,28 +157,10 @@ describe("staff completeness", () => {
           location: null,
           occurredAt: "2026-09-25T19:33:00Z",
           odometer: 111564,
-          mileagePhotoPath: null,
         },
       ],
     });
-    expect(staffInvoiceComplete(passenger, { requireMileagePhotos: true })).toBe(true);
-  });
-
-  it("can require driver mileage photos without blocking the first core slice when disabled", () => {
-    const missingPhoto = invoice({
-      events: [
-        {
-          id: "e1",
-          label: "On way",
-          location: "Dover",
-          occurredAt: "2026-09-25T19:33:00Z",
-          odometer: 1,
-          mileagePhotoPath: null,
-        },
-      ],
-    });
-    expect(staffInvoiceComplete(missingPhoto, { requireMileagePhotos: false })).toBe(true);
-    expect(staffInvoiceComplete(missingPhoto, { requireMileagePhotos: true })).toBe(false);
+    expect(staffInvoiceComplete(passenger)).toBe(true);
   });
 });
 
@@ -224,7 +211,7 @@ describe("journey copy and backlog", () => {
     ).toBe(true);
   });
 
-  it("builds the default title from date, leg, reference and route", () => {
+  it("builds the default title from date, leg and reference, not the route", () => {
     expect(
       defaultInvoiceTitle({
         jobDate: "2026-09-25",
@@ -232,7 +219,18 @@ describe("journey copy and backlog", () => {
         reference: "A22040 // INTL-408",
         route: "Folkestone to Hounslow",
       }),
-    ).toBe("25/09/2026 · Leg 1 · A22040 // INTL-408 · Folkestone to Hounslow");
+    ).toBe("25/09/2026 · Leg 1 · A22040 // INTL-408");
+  });
+
+  it("strips a stored route off the title when the route is shown underneath", () => {
+    expect(
+      displayInvoiceTitle("25/09/2026 · Leg 1 · A22040 // INTL-408 · Folkestone to Hounslow", {
+        jobDate: "2026-09-25",
+        leg: 1,
+        reference: "A22040 // INTL-408",
+        route: "Folkestone to Hounslow",
+      }),
+    ).toBe("25/09/2026 · Leg 1 · A22040 // INTL-408");
   });
 });
 
@@ -244,6 +242,13 @@ describe("hours", () => {
         { occurredAt: "2026-09-26T04:38:00Z" },
       ]),
     ).toBe(9.08);
+    expect(timePay(9.08, 18)).toBe(163.44);
+    expect(timePay(9.08, null)).toBeNull();
+  });
+
+  it("counts miles from first to last odometer reading", () => {
+    expect(milesFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(156);
+    expect(milesFromEvents([{ odometer: 10 }])).toBe(null);
   });
 });
 
@@ -280,13 +285,13 @@ describe("visibility", () => {
 
 describe("review lifecycle", () => {
   it("lets the owner submit a complete staff invoice", () => {
-    expect(canSubmitForReview(fieldUser, invoice(), { requireMileagePhotos: true })).toEqual({ ok: true });
+    expect(canSubmitForReview(fieldUser, invoice())).toEqual({ ok: true });
   });
 
   it("blocks unchanged returned invoices", () => {
     const returned = invoice({ status: InvoiceStatus.Returned });
     returned.lastSubmittedSnapshot = serializeForCompare(returned);
-    expect(canSubmitForReview(fieldUser, returned, { requireMileagePhotos: true })).toEqual({
+    expect(canSubmitForReview(fieldUser, returned)).toEqual({
       ok: false,
       reason: "Returned invoices cannot be resubmitted unchanged.",
     });
@@ -296,7 +301,7 @@ describe("review lifecycle", () => {
     const returned = invoice({ status: InvoiceStatus.Returned, route: "Old route" });
     returned.lastSubmittedSnapshot = serializeForCompare(returned);
     const changed = { ...returned, route: "New route" };
-    expect(canSubmitForReview(fieldUser, changed, { requireMileagePhotos: true })).toEqual({ ok: true });
+    expect(canSubmitForReview(fieldUser, changed)).toEqual({ ok: true });
   });
 
   it("does not allow force-export of staff invoices", () => {
@@ -338,7 +343,7 @@ describe("review lifecycle", () => {
     expect(canCreateCustomInvoice(fieldUser)).toBe(true);
     expect(canCreateCustomInvoice(admin)).toBe(false);
     expect(
-      canSubmitForReview(fieldUser, invoice({ tripId: null, assignmentId: null }), { requireMileagePhotos: false }),
+      canSubmitForReview(fieldUser, invoice({ tripId: null, assignmentId: null })),
     ).toEqual({ ok: true });
   });
 });
@@ -365,5 +370,19 @@ describe("provisioning", () => {
   it("allows admin to create an invoice on behalf of a trip seat", () => {
     expect(canAdminCreateOnBehalf(admin, TripRole.Driver)).toBe(true);
     expect(canAdminCreateOnBehalf(fieldUser, TripRole.Passenger)).toBe(false);
+  });
+
+  it("lets admin edit an admin-origin invoice until it is force-exported", () => {
+    const adminDraft = invoice({ origin: InvoiceOrigin.Admin, status: InvoiceStatus.Draft });
+    expect(canEditInvoice(admin, adminDraft)).toBe(true);
+    expect(canEditInvoice(fieldUser, adminDraft)).toBe(false);
+    expect(canEditInvoice(admin, invoice({ origin: InvoiceOrigin.Admin, status: InvoiceStatus.Exported }))).toBe(false);
+  });
+
+  it("lets admin delete admin-origin invoices, including after export, but not staff reports", () => {
+    expect(canDeleteAdminInvoice(admin, invoice({ origin: InvoiceOrigin.Admin }))).toBe(true);
+    expect(canDeleteAdminInvoice(admin, invoice({ origin: InvoiceOrigin.Admin, status: InvoiceStatus.Exported }))).toBe(true);
+    expect(canDeleteAdminInvoice(fieldUser, invoice({ origin: InvoiceOrigin.Admin }))).toBe(false);
+    expect(canDeleteAdminInvoice(admin, invoice({ origin: InvoiceOrigin.Staff, status: InvoiceStatus.Accepted }))).toBe(false);
   });
 });

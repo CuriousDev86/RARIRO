@@ -32,7 +32,7 @@ export default function LoginPage() {
     if (profile?.account_role !== "admin") {
       await supabase.auth.signOut();
       setPending(false);
-      setError("Admin web is for administrators. Field users log in on the mobile app.");
+      setError("This website is for office staff. Field staff log in on the phone app.");
       return;
     }
     window.location.href = "/trips";
@@ -42,9 +42,10 @@ export default function LoginPage() {
     <main className="flex min-h-screen items-center justify-center px-6">
       <div className="w-full max-w-md rounded-2xl border border-[#243041] bg-[#151c24] p-8">
         <p className="text-xs tracking-[0.2em] text-[#c44b3c]">{APP_NAME}</p>
-        <h1 className="mt-3 text-2xl font-semibold">Admin sign in</h1>
+        <h1 className="mt-3 text-2xl font-semibold">Office sign in</h1>
         <p className="mt-2 text-sm text-[#8b9aab]">
-          Accounts are created by an administrator. There is no sign up.
+          This website is for office staff. Field staff use the phone app. There is no sign-up — an admin creates every
+          account.
         </p>
         <form className="mt-8 space-y-4" onSubmit={onSubmit}>
           <label className="block text-sm">
