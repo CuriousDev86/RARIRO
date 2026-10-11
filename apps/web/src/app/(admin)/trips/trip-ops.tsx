@@ -396,7 +396,7 @@ export function TripOps({
       </form>
 
       {openShifts.length === 0 ? (
-        <p className="text-sm text-[#8b9aab]">No open shifts. Create Leg 1 above. Closed shifts are listed at the bottom.</p>
+        <p className="text-sm text-[#8b9aab]">No open shifts. Create Leg 1 above. Completed shifts are listed at the bottom.</p>
       ) : null}
 
       {openShifts.map((group) => (
@@ -412,14 +412,14 @@ export function TripOps({
 
       {closedShifts.length > 0 ? (
         <section>
-          <h2 className="font-medium">Closed shifts</h2>
+          <h2 className="font-medium">Completed shifts</h2>
           <p className="mt-2 text-sm text-[#8b9aab]">Finished duties kept as history. Hidden so this page stays on live work.</p>
           <button
             type="button"
             className="mt-3 rounded-lg border border-[#243041] px-3 py-2 text-sm"
             onClick={() => setShowClosed((value) => !value)}
           >
-            {showClosed ? "Hide closed shifts" : `Show closed shifts (${closedShifts.length})`}
+            {showClosed ? "Hide completed shifts" : `Show completed shifts (${closedShifts.length})`}
           </button>
           {showClosed ? (
             <div className="mt-4 space-y-8">

@@ -9,9 +9,13 @@ import {
   assignmentStatusAfterCloseAsHistory,
   canAdminDeleteTrip,
   canCloseTripAsHistory,
+  canDiscardIncompleteTrip,
   crewAfterCloseAsHistory,
+  crewFullyCompleted,
+  isClosedHistoryTrip,
   isPastJobAssignmentStatus,
   PAST_JOB_ASSIGNMENT_STATUSES,
+  TripStatus,
 } from "../src";
 
 describe("admin close as history", () => {
@@ -33,6 +37,9 @@ describe("admin close as history", () => {
       AssignmentStatus.Forfeited,
     ]);
     expect(after.every((a) => isPastJobAssignmentStatus(a.status))).toBe(true);
+    expect(crewFullyCompleted(after)).toBe(true);
+    expect(isClosedHistoryTrip({ status: TripStatus.Closed }, after)).toBe(true);
+    expect(isClosedHistoryTrip({ status: TripStatus.Closed }, crew)).toBe(false);
   });
 
   it("does not forfeit anyone when closing, and leaves released seats off Past jobs", () => {
@@ -48,5 +55,7 @@ describe("admin delete trip", () => {
     expect(canAdminDeleteTrip(liveCrew).ok).toBe(true);
     expect(liveCrew.every((a) => isPastJobAssignmentStatus(a.status))).toBe(false);
     expect(PAST_JOB_ASSIGNMENT_STATUSES).toEqual([AssignmentStatus.Completed, AssignmentStatus.Forfeited]);
+    expect(canDiscardIncompleteTrip(liveCrew).ok).toBe(false);
+    expect(canDiscardIncompleteTrip([{ status: AssignmentStatus.PendingAccept }]).ok).toBe(true);
   });
 });

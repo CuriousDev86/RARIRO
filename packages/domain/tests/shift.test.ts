@@ -85,6 +85,11 @@ describe("shift legs", () => {
     expect(occupyingSeatsCompleted("t1", doneFirst)).toBe(true);
     expect(shiftLegReadyToStart(leg2, legs, doneFirst)).toBe(true);
     expect(shiftLegReadyToStart(leg2, [leg2], acceptedBoth)).toBe(false);
+    const allDroppedFirst = acceptedBoth.map((a) =>
+      a.tripId === "t1" ? { ...a, status: AssignmentStatus.Forfeited } : a,
+    );
+    expect(occupyingSeatsCompleted("t1", allDroppedFirst)).toBe(true);
+    expect(shiftLegReadyToStart(leg2, legs, allDroppedFirst)).toBe(true);
   });
 
   it("treats home base as last-leg only", () => {

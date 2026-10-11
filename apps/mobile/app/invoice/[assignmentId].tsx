@@ -7,17 +7,23 @@ import {
   displayInvoiceTitle,
   formatJobDate,
   hoursFromEvents,
+  invoiceFillGuide,
+  isFinishTaskEvent,
+  isFirstMovementOnlyEvent,
   isHomeBaseEvent,
   milesFromEvents,
+  shouldWarnLastLegBecameOvernight,
+  shiftShapeChangeNotice,
   timePay,
   serializeForCompare,
   splitOccurredAt,
   type Invoice,
 } from "@rariro/domain";
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -88,6 +94,13 @@ export default function InvoiceScreen() {
   const [busy, setBusy] = useState(false);
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
   const [includeHomeBase, setIncludeHomeBase] = useState(true);
+  const [firstMovement, setFirstMovement] = useState(true);
+  const [fillGuide, setFillGuide] = useState({ kicker: "", body: "" });
+  const [tripId, setTripId] = useState<string | null>(null);
+  const includeHomeBaseRef = useRef(true);
+  const tripLegRef = useRef(1);
+  const shapeReady = useRef(false);
+  const shapePromptOpen = useRef(false);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -161,12 +174,62 @@ export default function InvoiceScreen() {
       setAssignmentStatus(null);
     }
     if (invoice.trip_id) {
-      const { data: lastLeg, error: lastError } = await supabase.rpc("trip_is_last_shift_leg", {
-        p_trip_id: invoice.trip_id,
+      const { data: thisTrip } = await supabase
+        .from("trips")
+        .select("id, shift_id, leg, reference, route")
+        .eq("id", invoice.trip_id)
+        .maybeSingle();
+      const { data: siblings } = thisTrip?.shift_id
+        ? await supabase.from("trips").select("leg, reference, route").eq("shift_id", thisTrip.shift_id)
+        : { data: thisTrip ? [thisTrip] : [] };
+      const legs = (siblings ?? []).map((t) => t.leg);
+      const lastLeg = legs.length ? Math.max(...legs) : (thisTrip?.leg ?? invoice.trip_leg ?? 1);
+      const home = thisTrip ? thisTrip.leg >= lastLeg : true;
+      const next = (siblings ?? []).find((t) => t.leg === (thisTrip?.leg ?? 0) + 1);
+      tripLegRef.current = thisTrip?.leg ?? invoice.trip_leg ?? 1;
+      includeHomeBaseRef.current = home;
+      shapeReady.current = true;
+      setFirstMovement((thisTrip?.leg ?? invoice.trip_leg ?? 1) <= 1);
+      setIncludeHomeBase(home);
+      setFillGuide(
+        invoiceFillGuide({
+          includeHomeBase: home,
+          leg: thisTrip?.leg ?? invoice.trip_leg,
+          lastLeg,
+          nextReference: next?.reference ?? null,
+          nextRoute: next?.route ?? null,
+        }),
+      );
+      const { data: crewRows } = await supabase.from("assignments").select("status").eq("trip_id", invoice.trip_id);
+      const { data: existingEvents } = await supabase.from("invoice_events").select("label").eq("invoice_id", invoice.id);
+      const labels = (existingEvents ?? []).map((e) => e.label);
+      const warn = shouldWarnLastLegBecameOvernight({
+        tripLeg: thisTrip?.leg ?? invoice.trip_leg ?? 1,
+        isLast: home,
+        hasFinishTask: labels.some(isFinishTaskEvent),
+        hasHomeBaseRows: labels.some(isHomeBaseEvent),
+        crewHadStartedOrAccepted: (crewRows ?? []).some(
+          (a) => a.status === "accepted" || a.status === "live" || a.status === "completed",
+        ),
       });
-      setIncludeHomeBase(lastError ? true : lastLeg === true);
+      if (!warn && invoice.assignment_id) {
+        await ensureDraftInvoice(invoice.assignment_id, uid);
+      }
+      setTripId(invoice.trip_id);
     } else {
+      tripLegRef.current = invoice.trip_leg ?? 1;
+      includeHomeBaseRef.current = true;
+      shapeReady.current = false;
+      setFirstMovement(true);
       setIncludeHomeBase(true);
+      setFillGuide(
+        invoiceFillGuide({
+          includeHomeBase: true,
+          leg: invoice.trip_leg,
+          lastLeg: invoice.trip_leg,
+        }),
+      );
+      setTripId(null);
     }
     const { data: ev } = await supabase
       .from("invoice_events")
@@ -273,6 +336,71 @@ export default function InvoiceScreen() {
     if (eventError) return eventError;
     return persistExpenses();
   }
+
+  const persistAllRef = useRef(persistAll);
+  persistAllRef.current = persistAll;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  useEffect(() => {
+    if (!tripId) return;
+    if (status !== InvoiceStatus.Draft && status !== InvoiceStatus.Returned) return;
+    const asg = Array.isArray(assignmentId) ? assignmentId[0] : assignmentId;
+
+    async function checkShiftShape() {
+      if (!shapeReady.current || shapePromptOpen.current || !tripId) return;
+      const { data, error } = await supabase.rpc("trip_is_last_shift_leg", { p_trip_id: tripId });
+      if (error) return;
+      const isLast = data === true;
+      const { data: eventRows } = invoiceId
+        ? await supabase.from("invoice_events").select("label").eq("invoice_id", invoiceId)
+        : { data: [] as { label: string }[] };
+      const labels = (eventRows ?? []).map((e) => e.label);
+      const { data: crew } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
+      const crewHadStartedOrAccepted = (crew ?? []).some(
+        (a) => a.status === "accepted" || a.status === "live" || a.status === "completed",
+      );
+      let nextReference: string | null = null;
+      const { data: thisTrip } = await supabase.from("trips").select("shift_id, leg").eq("id", tripId).maybeSingle();
+      if (thisTrip?.shift_id) {
+        const { data: sibs } = await supabase.from("trips").select("leg, reference").eq("shift_id", thisTrip.shift_id);
+        nextReference = sibs?.find((t) => t.leg === thisTrip.leg + 1)?.reference ?? null;
+      }
+      const shouldWarn = shouldWarnLastLegBecameOvernight({
+        tripLeg: tripLegRef.current,
+        isLast,
+        hasFinishTask: labels.some(isFinishTaskEvent),
+        hasHomeBaseRows: labels.some(isHomeBaseEvent),
+        crewHadStartedOrAccepted,
+      });
+      if (!shouldWarn) return;
+      shapePromptOpen.current = true;
+      Alert.alert("This shift changed", shiftShapeChangeNotice({ nextReference }), [
+        {
+          text: "Update this report",
+          onPress: () => {
+            void (async () => {
+              await persistAllRef.current();
+              const { data: session } = await supabase.auth.getSession();
+              if (asg && session?.session) await ensureDraftInvoice(asg, session.session.user.id);
+              includeHomeBaseRef.current = false;
+              await loadRef.current();
+            })();
+          },
+        },
+      ]);
+    }
+
+    void checkShiftShape();
+    const timer = setInterval(() => void checkShiftShape(), 8000);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void checkShiftShape();
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [tripId, status, assignmentId, invoiceId]);
 
   async function saveDraft() {
     if (!invoiceId) return;
@@ -395,7 +523,7 @@ export default function InvoiceScreen() {
     const check = canSubmitForReview(
       { id: session.session.user.id, accountRole: AccountRole.Field },
       mapped,
-      { includeHomeBase },
+      { includeHomeBase, firstMovement },
     );
     if (!check.ok) {
       setBusy(false);
@@ -428,40 +556,16 @@ export default function InvoiceScreen() {
     setMessageOk(true);
     setMessage(
       linkedAssignmentId
-        ? "Sent for review. It is now on the admin Invoices page. Complete the job when you are finished on site."
+        ? "Sent for review. It is now on the admin Invoices page. When you are finished on site, Complete trip from Your trips."
         : "Sent for review. It is now on the admin Invoices page.",
     );
-  }
-
-  function confirmCompleteJob() {
-    Alert.alert("Complete this trip?", "This ends the trip for everyone still live on both cars. Unsent reports move to Unsent reports.", [
-      { text: "Go back" },
-      { text: "Complete trip", onPress: () => void completeJob() },
-    ]);
-  }
-
-  async function completeJob() {
-    if (!linkedAssignmentId) return;
-    setBusy(true);
-    const { error } = await supabase
-      .from("assignments")
-      .update({ status: "completed" })
-      .eq("id", linkedAssignmentId)
-      .eq("status", "live");
-    setBusy(false);
-    if (error) {
-      setMessageOk(false);
-      setMessage(error.message);
-      return;
-    }
-    setAssignmentStatus("completed");
-    leaveDetail();
   }
 
   const editable = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
   const isPassenger = ownerRole === TripRole.Passenger;
   const visibleEvents = events.filter(
-    (e) => includeHomeBase || !isHomeBaseEvent(e.label) || Boolean(e.occurred_time) || e.odometer != null,
+    (e) =>
+      (includeHomeBase || !isHomeBaseEvent(e.label)) && (firstMovement || !isFirstMovementOnlyEvent(e.label)),
   );
   const hours = hoursFromEvents(
     visibleEvents.map((e) => {
@@ -477,11 +581,10 @@ export default function InvoiceScreen() {
     <ScrollView style={ui.wrap} contentContainerStyle={{ paddingBottom: 40 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <Text style={ui.kicker}>{formatJobDate(jobDate)}</Text>
       <Text style={[ui.cardTitle, { marginTop: 8 }]}>{header}</Text>
+      {fillGuide.kicker ? <Text style={ui.kicker}>{fillGuide.kicker}</Text> : null}
       <Text style={ui.sub}>
-        This is your transit report. Fill times and places, then send it for review. Date is DD:MM:YY. Time is HH:MM.
-        {includeHomeBase
-          ? " Last leg of this shift — include departing for home base and at home base."
-          : " Not the last leg — stop at drop. Home base is on the last leg."}
+        {fillGuide.body || "This is your transit report. Fill times and places, then send it for review."} Date is
+        DD:MM:YY. Time is HH:MM.
       </Text>
       <View style={{ marginBottom: 12 }}>
         <InvoiceStatusBadge status={status} />
@@ -676,11 +779,6 @@ export default function InvoiceScreen() {
             <Text style={ui.buttonText}>Submit for review</Text>
           </Pressable>
         </>
-      ) : null}
-      {assignmentStatus === "live" ? (
-        <Pressable style={ui.button} onPress={confirmCompleteJob} disabled={busy}>
-          <Text style={ui.buttonText}>Complete trip</Text>
-        </Pressable>
       ) : null}
       {assignmentStatus === "completed" && status === InvoiceStatus.Returned ? (
         <Text style={ui.sub}>This job is complete. Finish the returned report here, then resubmit.</Text>

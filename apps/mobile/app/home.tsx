@@ -105,6 +105,7 @@ export default function HomeScreen() {
     }
     setRows(
       list
+        .filter((r) => tripById[r.trip_id]?.status !== "closed")
         .map((r) => ({
           id: r.id,
           trip_id: r.trip_id,
@@ -118,12 +119,12 @@ export default function HomeScreen() {
           trips: tripById[r.trip_id] ?? null,
         }))
         .sort((a, b) => {
-          const byDateLeg = compareJobThenLeg(
+          const byLive = rank(a.status) - rank(b.status);
+          if (byLive !== 0) return byLive;
+          return compareJobThenLeg(
             { jobDate: a.trips?.job_date, leg: a.trips?.leg },
             { jobDate: b.trips?.job_date, leg: b.trips?.leg },
           );
-          if (byDateLeg !== 0) return byDateLeg;
-          return rank(a.status) - rank(b.status);
         }),
     );
   }, []);
@@ -217,10 +218,14 @@ export default function HomeScreen() {
   }
 
   function confirmCompleteJob(id: string) {
-    Alert.alert("Complete this trip?", "This ends the trip for everyone still live on both cars. Unsent reports move to Unsent reports.", [
-      { text: "Go back" },
-      { text: "Complete trip", onPress: () => void completeJob(id) },
-    ]);
+    Alert.alert(
+      "Complete this trip?",
+      "This ends the trip for everyone still Live on both cars. You cannot undo it. Unsent reports stay under Unsent reports.",
+      [
+        { text: "Not yet", style: "cancel" },
+        { text: "Yes, complete trip", style: "destructive", onPress: () => void completeJob(id) },
+      ],
+    );
   }
 
   async function completeJob(id: string) {
@@ -244,9 +249,9 @@ export default function HomeScreen() {
       {phone ? <Text style={styles.phone}>{phone}</Text> : null}
       <Text style={styles.sectionTitle}>Your trips</Text>
       <Text style={ui.sub}>
-        Jobs assigned to you. Accept each one — later legs can be accepted early. Start Leg 1 first; Leg 2 waits until
-        that trip is completed. When everyone on a trip has accepted, anyone can press Start — both cars go live.
-        Complete ends the whole trip. Drop this job is only you. Finish unsent reports under Unsent reports.
+        Accept each job. One transit report per leg: overnight legs stop at Finish task; the last (or only) leg includes
+        back to base. Start Leg 1 first; later legs wait until that trip is completed. Anyone can Start once everyone
+        has accepted — both cars go live. Complete ends the whole trip.
       </Text>
       {unreadNotices > 0 ? (
         <Pressable style={styles.noticeBanner} onPress={() => router.push("/notices")}>

@@ -28,7 +28,13 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
   if (existing?.id) {
     const { data: asg } = await supabase.from("assignments").select("trip_id").eq("id", assignmentId).maybeSingle();
     const includeHomeBase = asg?.trip_id ? await includeHomeBaseForTrip(asg.trip_id) : true;
-    await insertMissingEvents(existing.id, transitEventsForLeg(includeHomeBase));
+    const { data: tripRow } = asg?.trip_id
+      ? await supabase.from("trips").select("leg").eq("id", asg.trip_id).maybeSingle()
+      : { data: null };
+    await insertMissingEvents(
+      existing.id,
+      transitEventsForLeg(includeHomeBase, { firstMovement: (tripRow?.leg ?? 1) <= 1 }),
+    );
     return { invoiceId: existing.id };
   }
 
@@ -101,7 +107,7 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
   }
 
   const includeHomeBase = await includeHomeBaseForTrip(trip.id);
-  const events = transitEventsForLeg(includeHomeBase).map((label, sort_order) => ({
+  const events = transitEventsForLeg(includeHomeBase, { firstMovement: trip.leg <= 1 }).map((label, sort_order) => ({
     invoice_id: invoice.id,
     sort_order,
     label,

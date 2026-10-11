@@ -293,17 +293,10 @@ as $$
       on earlier.shift_id = this_trip.shift_id
      and earlier.leg < this_trip.leg
     where this_trip.id = p_trip_id
-      and (
-        exists (
-          select 1 from public.assignments a
-          where a.trip_id = earlier.id
-            and a.status in ('pending_accept', 'accepted', 'live')
-        )
-        or not exists (
-          select 1 from public.assignments a
-          where a.trip_id = earlier.id
-            and a.status = 'completed'
-        )
+      and exists (
+        select 1 from public.assignments a
+        where a.trip_id = earlier.id
+          and a.status in ('pending_accept', 'accepted', 'live')
       )
   );
 $$;
@@ -412,6 +405,9 @@ begin
   if TG_OP <> 'UPDATE' then
     return NEW;
   end if;
+  if current_setting('rariro.closing_trip', true) = '1' then
+    return NEW;
+  end if;
   perform set_config('rariro.crew_pull', '1', true);
   if OLD.status is distinct from 'live' and NEW.status = 'live' then
     update public.assignments
@@ -439,6 +435,28 @@ $$;
 create trigger assignments_pull_same_car_crew
   after update on public.assignments
   for each row execute function public.pull_same_car_crew();
+
+create or replace function public.complete_assignments_on_trip_close()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if NEW.status = 'closed' and OLD.status is distinct from 'closed' then
+    perform set_config('rariro.closing_trip', '1', true);
+    update public.assignments
+    set status = 'completed'
+    where trip_id = NEW.id
+      and status in ('live', 'accepted');
+  end if;
+  return NEW;
+end;
+$$;
+
+create trigger complete_assignments_on_trip_close
+  after update of status on public.trips
+  for each row execute function public.complete_assignments_on_trip_close();
 
 create policy invoices_staff_select_working on public.invoices
   for select using (
@@ -698,7 +716,7 @@ begin
   from public.invoice_events s
   where d.invoice_id = dst.id
     and s.invoice_id = src.id
-    and d.sort_order = s.sort_order;
+    and d.label = s.label;
   return jsonb_build_object('ok', true);
 end;
 $$;
@@ -796,22 +814,42 @@ begin
     )),
     false, v_asg.user_id
   ) returning id into v_invoice;
-  if v_last then
-    v_labels := array[
-      'UK team on way to location',
-      'UK team arrived PuP',
-      'UK team on route to DoP',
-      'UK team arrived at DoP',
-      'UK team departing for home base',
-      'UK team at home base'
-    ];
+  if v_trip.leg <= 1 then
+    if v_last then
+      v_labels := array[
+        'UK team on way to location',
+        'UK team arrived PuP',
+        'UK team on route to DoP',
+        'UK team arrived at DoP',
+        'UK team heading back to base',
+        'UK team back at base'
+      ];
+    else
+      v_labels := array[
+        'UK team on way to location',
+        'UK team arrived PuP',
+        'UK team on route to DoP',
+        'UK team arrived at DoP',
+        'UK team finish task'
+      ];
+    end if;
   else
-    v_labels := array[
-      'UK team on way to location',
-      'UK team arrived PuP',
-      'UK team on route to DoP',
-      'UK team arrived at DoP'
-    ];
+    if v_last then
+      v_labels := array[
+        'UK team start task at PuP',
+        'UK team on route to DoP',
+        'UK team arrived at DoP',
+        'UK team heading back to base',
+        'UK team back at base'
+      ];
+    else
+      v_labels := array[
+        'UK team start task at PuP',
+        'UK team on route to DoP',
+        'UK team arrived at DoP',
+        'UK team finish task'
+      ];
+    end if;
   end if;
   for i in 1..array_length(v_labels, 1) loop
     insert into public.invoice_events (invoice_id, sort_order, label)

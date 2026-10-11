@@ -132,6 +132,7 @@ export default async function ShiftInvoicePrintPage({
             noExpenses={r.inv.no_expenses}
             hourlyRate={r.inv.hourly_rate}
             includeHomeBase={r.inv.include_home_base !== false}
+            firstMovement={(r.inv.trip_leg ?? 1) <= 1}
             variant="print"
           />
         </section>

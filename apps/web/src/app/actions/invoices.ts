@@ -157,13 +157,23 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
   return invoices.map((i) => {
     const meta = i.trip_id ? metaByTrip[i.trip_id] : undefined;
     const ownerId = i.owner_id;
+    const shiftTripIds = meta?.shift_id
+      ? allTrips.filter((t) => t.shift_id === meta.shift_id).map((t) => t.id)
+      : i.trip_id
+        ? [i.trip_id]
+        : [];
     return {
       ...i,
       shift_id: meta?.shift_id ?? i.shift_id ?? null,
       include_home_base: meta ? meta.last : true,
       shift_label: meta?.label ?? null,
       shift_invoice_ready: ownerId
-        ? personShiftInvoiceReady({ userId: ownerId, assignments, invoices: invoiceRows })
+        ? personShiftInvoiceReady({
+            userId: ownerId,
+            assignments,
+            invoices: invoiceRows,
+            tripIds: shiftTripIds,
+          })
         : false,
     };
   });

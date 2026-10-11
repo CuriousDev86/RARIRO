@@ -2,8 +2,19 @@
  * Trip write helpers. Service role is used only to roll back failed creates
  * and to remove incomplete leftovers that would block a reference + leg.
  */
-import { canCloseTripAsHistory } from "@rariro/domain";
+import { AssignmentStatus, canDiscardIncompleteTrip } from "@rariro/domain";
 import { createServiceClient } from "@/lib/supabase/admin";
+
+/** Closed trips keep Past jobs as Completed, including leftover Live seats. */
+export async function completeSeatsOnClosedTrips(tripIds: string[]) {
+  if (tripIds.length === 0) return;
+  const service = createServiceClient();
+  await service
+    .from("assignments")
+    .update({ status: AssignmentStatus.Completed })
+    .in("trip_id", tripIds)
+    .in("status", [AssignmentStatus.Live, AssignmentStatus.Accepted]);
+}
 
 export async function hardDeleteTrip(tripId: string) {
   const service = createServiceClient();
@@ -26,7 +37,7 @@ export async function purgeIncompleteTripAt(reference: string, leg: number) {
   const { data: rows } = await service.from("trips").select("id").eq("reference", reference).eq("leg", leg);
   for (const row of rows ?? []) {
     const { data: asg } = await service.from("assignments").select("status").eq("trip_id", row.id);
-    if (canCloseTripAsHistory(asg ?? []).ok) continue;
+    if (!canDiscardIncompleteTrip(asg ?? []).ok) continue;
     await hardDeleteTrip(row.id);
   }
 }

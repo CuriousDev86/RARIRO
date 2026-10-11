@@ -17,14 +17,13 @@ import {
   canRetractAssignment,
   canAddShiftLeg,
   defaultCarPosition,
-  isClosedHistoryTrip,
   nextShiftLeg,
   type Assignment,
   type Trip,
 } from "@rariro/domain";
 import { AuthError, requireAdmin } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { hardDeleteTrip, purgeIncompleteTripAt } from "@/lib/trip-write";
+import { completeSeatsOnClosedTrips, hardDeleteTrip, purgeIncompleteTripAt } from "@/lib/trip-write";
 
 export type TripListItem = {
   id: string;
@@ -57,6 +56,8 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
     if (ids.length === 0) return { trips: [], error: null };
 
     const { data: cars } = await supabase.from("trip_cars").select("id, trip_id, position, vehicle_label").in("trip_id", ids);
+    const closedIds = (trips ?? []).filter((t) => t.status === TripStatus.Closed).map((t) => t.id);
+    await completeSeatsOnClosedTrips(closedIds);
     const { data: asg } = await supabase
       .from("assignments")
       .select("id, trip_id, car_id, user_id, trip_role, status")
@@ -93,7 +94,7 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
         }))
         // Closed trips only stay visible if someone was actually assigned.
         // Unused / mistyped trips are listed only while still open so they can be deleted.
-        .filter((t) => isClosedHistoryTrip({ status: t.status }, t.assignments) || t.status !== "closed")
+        .filter((t) => t.status !== "closed" || t.assignments.length > 0)
         .sort((a, b) => compareJobThenLeg({ jobDate: a.job_date, leg: a.leg }, { jobDate: b.job_date, leg: b.leg })),
       error: null,
     };
@@ -478,18 +479,13 @@ export async function closeTrip(tripId: string): Promise<{ ok: true } | { ok: fa
     const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
     const check = canCloseTripAsHistory(rows ?? []);
     if (!check.ok) return { ok: false, error: check.reason };
-    const { error: liveError } = await supabase
+    const service = createServiceClient();
+    const { error: completeError } = await service
       .from("assignments")
       .update({ status: AssignmentStatus.Completed })
       .eq("trip_id", tripId)
-      .eq("status", AssignmentStatus.Live);
-    if (liveError) return { ok: false, error: liveError.message };
-    const { error: acceptedError } = await supabase
-      .from("assignments")
-      .update({ status: AssignmentStatus.Completed })
-      .eq("trip_id", tripId)
-      .eq("status", AssignmentStatus.Accepted);
-    if (acceptedError) return { ok: false, error: acceptedError.message };
+      .in("status", [AssignmentStatus.Live, AssignmentStatus.Accepted]);
+    if (completeError) return { ok: false, error: completeError.message };
     const { error } = await supabase.from("trips").update({ status: TripStatus.Closed }).eq("id", tripId);
     if (error) return { ok: false, error: error.message };
     return { ok: true };

@@ -281,7 +281,8 @@ describe("closed history", () => {
     expect(crewFullyAccepted([accepted, live])).toBe(true);
     expect(canCloseTripAsHistory([accepted, pending]).ok).toBe(false);
     expect(canCloseTripAsHistory([accepted, live]).ok).toBe(true);
-    expect(isClosedHistoryTrip({ status: TripStatus.Closed }, [accepted, live])).toBe(true);
+    expect(isClosedHistoryTrip({ status: TripStatus.Closed }, [accepted, live])).toBe(false);
+    expect(isClosedHistoryTrip({ status: TripStatus.Closed }, [{ status: AssignmentStatus.Completed }])).toBe(true);
     expect(canDiscardIncompleteTrip([accepted, pending]).ok).toBe(true);
     expect(canDiscardIncompleteTrip([live]).ok).toBe(false);
     expect(canDiscardIncompleteTrip([accepted, accepted]).ok).toBe(false);

@@ -73,7 +73,7 @@ export function ShiftInvoiceFolders({
           label={shift.label}
           detail={shift.totalsLabel || undefined}
           extra={
-            shift.shiftId.startsWith("solo:") ? null : (
+            shift.legs.length < 2 ? null : (
               <div className="flex flex-wrap gap-2">
                 {shift.totals.map((person) => {
                   const ready = shift.invoices.some((inv) => inv.ownerKey === person.ownerKey && inv.shiftInvoiceReady);

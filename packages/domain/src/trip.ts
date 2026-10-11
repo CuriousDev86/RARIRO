@@ -196,8 +196,14 @@ export function crewFullyAccepted(assignments: Pick<Assignment, "status">[]): bo
   );
 }
 
+export function crewFullyCompleted(assignments: Pick<Assignment, "status">[]): boolean {
+  const crew = occupying(assignments);
+  if (crew.length === 0) return false;
+  return crew.every((a) => a.status === AssignmentStatus.Completed);
+}
+
 export function isClosedHistoryTrip(trip: Pick<Trip, "status">, assignments: Pick<Assignment, "status">[]): boolean {
-  return trip.status === TripStatus.Closed && crewFullyAccepted(assignments);
+  return trip.status === TripStatus.Closed && crewFullyCompleted(assignments);
 }
 
 export function canCloseTripAsHistory(assignments: Pick<Assignment, "status">[]): { ok: true } | { ok: false; reason: string } {
@@ -337,8 +343,11 @@ export function occupyingSeatsCompleted(
   tripId: string,
   assignments: Pick<Assignment, "tripId" | "status">[],
 ): boolean {
-  const seats = occupying(assignments.filter((a) => a.tripId === tripId));
-  if (seats.length === 0) return false;
+  const onTrip = assignments.filter((a) => a.tripId === tripId);
+  const seats = occupying(onTrip);
+  if (seats.length === 0) {
+    return onTrip.length > 0 && onTrip.every((a) => !assignmentOccupiesSeat(a.status));
+  }
   return seats.every((a) => a.status === AssignmentStatus.Completed);
 }
 

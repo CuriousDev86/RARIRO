@@ -1,4 +1,10 @@
-import { InvoiceStatus, PAST_JOB_ASSIGNMENT_STATUSES, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
+import {
+  AssignmentStatus,
+  InvoiceStatus,
+  PAST_JOB_ASSIGNMENT_STATUSES,
+  compareHistoryNewestFirst,
+  formatJobDate,
+} from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
@@ -35,21 +41,26 @@ export default function HistoryScreen() {
       .from("assignments")
       .select("id, trip_id, trip_role, status")
       .eq("user_id", session.session.user.id)
-      .in("status", [...PAST_JOB_ASSIGNMENT_STATUSES]);
+      .in("status", [...PAST_JOB_ASSIGNMENT_STATUSES, AssignmentStatus.Live, AssignmentStatus.Accepted]);
     if (qError) {
       setError(qError.message);
       return;
     }
-    const list = data ?? [];
-    const tripIds = [...new Set(list.map((r) => r.trip_id))];
+    const fetched = data ?? [];
+    const tripIds = [...new Set(fetched.map((r) => r.trip_id))];
     const { data: trips, error: tError } = tripIds.length
-      ? await supabase.from("trips").select("id, reference, leg, route, job_date").in("id", tripIds)
-      : { data: [] as { id: string; reference: string; leg: number; route: string | null; job_date: string | null }[], error: null };
+      ? await supabase.from("trips").select("id, reference, leg, route, job_date, status").in("id", tripIds)
+      : { data: [] as { id: string; reference: string; leg: number; route: string | null; job_date: string | null; status: string }[], error: null };
     if (tError) {
       setError(tError.message);
       return;
     }
     const tripById = Object.fromEntries((trips ?? []).map((t) => [t.id, t]));
+    const list = fetched.filter(
+      (r) =>
+        PAST_JOB_ASSIGNMENT_STATUSES.includes(r.status as (typeof PAST_JOB_ASSIGNMENT_STATUSES)[number]) ||
+        tripById[r.trip_id]?.status === "closed",
+    );
     const ids = list.map((r) => r.id);
     const { data: invoices } = ids.length
       ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
@@ -67,7 +78,9 @@ export default function HistoryScreen() {
         id: r.id,
         openId: r.id,
         trip_role: r.trip_role,
-        status: r.status,
+        status: PAST_JOB_ASSIGNMENT_STATUSES.includes(r.status as (typeof PAST_JOB_ASSIGNMENT_STATUSES)[number])
+          ? r.status
+          : AssignmentStatus.Completed,
         invoiceStatus: invoiceByAsg[r.id] ?? null,
         jobDate: trip?.job_date ?? null,
         leg: trip?.leg ?? 0,

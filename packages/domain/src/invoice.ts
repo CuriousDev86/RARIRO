@@ -101,9 +101,18 @@ export const JOURNEY_TRANSIT_EVENTS = [
   "UK team arrived at DoP",
 ] as const;
 
+/** Later legs already start at the overnight PuP — not “on the way to location”. */
+export const LATER_LEG_JOURNEY_EVENTS = [
+  "UK team start task at PuP",
+  "UK team on route to DoP",
+  "UK team arrived at DoP",
+] as const;
+
+export const FINISH_TASK_EVENT = "UK team finish task";
+
 export const HOME_BASE_TRANSIT_EVENTS = [
-  "UK team departing for home base",
-  "UK team at home base",
+  "UK team heading back to base",
+  "UK team back at base",
 ] as const;
 
 export const DEFAULT_TRANSIT_EVENTS = [...JOURNEY_TRANSIT_EVENTS, ...HOME_BASE_TRANSIT_EVENTS] as const;
@@ -112,9 +121,87 @@ export function isHomeBaseEvent(label: string): boolean {
   return (HOME_BASE_TRANSIT_EVENTS as readonly string[]).includes(label);
 }
 
-/** Earlier stay-out legs stop at drop. Home base is only on the last leg of the shift. */
-export function transitEventsForLeg(includeHomeBase: boolean): readonly string[] {
-  return includeHomeBase ? DEFAULT_TRANSIT_EVENTS : JOURNEY_TRANSIT_EVENTS;
+export function isFinishTaskEvent(label: string): boolean {
+  return label === FINISH_TASK_EVENT;
+}
+
+export function isFirstMovementOnlyEvent(label: string): boolean {
+  return label === "UK team on way to location" || label === "UK team arrived PuP";
+}
+
+/**
+ * Leg 1: on the way → PuP → DoP.
+ * Leg 2+: start at PuP → DoP (already on site from the overnight).
+ * Last / only leg then adds heading back and back at base.
+ * Earlier stay-out legs add finish task instead of home base.
+ */
+export function transitEventsForLeg(
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+): readonly string[] {
+  const journey = opts.firstMovement === false ? LATER_LEG_JOURNEY_EVENTS : JOURNEY_TRANSIT_EVENTS;
+  return includeHomeBase ? [...journey, ...HOME_BASE_TRANSIT_EVENTS] : [...journey, FINISH_TASK_EVENT];
+}
+
+export function invoiceFillGuide(params: {
+  includeHomeBase: boolean;
+  leg?: number | null;
+  lastLeg?: number | null;
+  nextReference?: string | null;
+  nextRoute?: string | null;
+}): { kicker: string; body: string } {
+  const leg = params.leg && params.leg > 0 ? params.leg : 1;
+  const last = params.lastLeg && params.lastLeg > 0 ? params.lastLeg : leg;
+  if (params.includeHomeBase && last <= 1) {
+    return {
+      kicker: `Leg ${leg} · one report for this duty`,
+      body: "Fill start through drop, then heading back to base and back at base. Save draft, copy to the driver if you are the passenger, then send for review.",
+    };
+  }
+  if (!params.includeHomeBase) {
+    const next = [params.nextReference, params.nextRoute].filter((p) => Boolean(p?.trim())).join(" · ");
+    const start = leg > 1 ? "Fill from start task at PuP through drop, including Finish task." : "Fill this run to the overnight stop, including Finish task.";
+    return {
+      kicker: `Leg ${leg} of ${last} · this movement only`,
+      body: next
+        ? `${start} Do not fill home base here. The next report is ${next}.`
+        : `${start} Home base is on the last leg.`,
+    };
+  }
+  return {
+    kicker: `Leg ${leg} of ${last} · last leg, going home`,
+    body:
+      leg > 1
+        ? "Fill from start task at PuP through drop, then heading back to base and back at base."
+        : "Fill from the start of this movement through drop, then heading back to base and back at base.",
+  };
+}
+
+/**
+ * Warn only when this was a later last-leg report (Leg 2+) that someone had
+ * accepted or started, and admin then added another leg. Leg 1 never warns.
+ * Once Finish task is on the draft, the report has already adapted.
+ */
+export function shouldWarnLastLegBecameOvernight(params: {
+  tripLeg: number;
+  isLast: boolean;
+  hasFinishTask: boolean;
+  hasHomeBaseRows: boolean;
+  crewHadStartedOrAccepted: boolean;
+}): boolean {
+  if (params.tripLeg < 2) return false;
+  if (params.isLast) return false;
+  if (params.hasFinishTask) return false;
+  if (!params.hasHomeBaseRows) return false;
+  if (!params.crewHadStartedOrAccepted) return false;
+  return true;
+}
+
+export function shiftShapeChangeNotice(params: { nextReference?: string | null }): string {
+  const next = params.nextReference?.trim();
+  return next
+    ? `Admin added another leg (${next}). This report now stops at Finish task. Home base moves to the last leg. Times you already entered stay.`
+    : "Admin added another leg. This report now stops at Finish task. Home base moves to the last leg. Times you already entered stay.";
 }
 
 export function defaultInvoiceTitle(params: {
@@ -262,8 +349,13 @@ export function personShiftInvoiceReady(params: {
   userId: string;
   assignments: { tripId: string; userId: string; status: AssignmentStatus }[];
   invoices: { tripId?: string | null; ownerId?: string; status: string }[];
+  /** Occupying seats on other shifts must not block this duty’s shift invoice. */
+  tripIds?: string[];
 }): boolean {
-  const seats = params.assignments.filter(
+  const scoped = params.tripIds
+    ? params.assignments.filter((a) => params.tripIds!.includes(a.tripId))
+    : params.assignments;
+  const seats = scoped.filter(
     (a) => a.userId === params.userId && assignmentOccupiesSeat(a.status as AssignmentStatus),
   );
   if (seats.length === 0) return false;

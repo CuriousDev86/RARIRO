@@ -25,7 +25,7 @@ const labels: Record<string, string> = {
   completed: "Completed",
   forfeited: "Forfeited",
   released: "Retracted",
-  closed: "Closed",
+  closed: "Completed",
   open: "Open",
   draft: "Draft",
   in_review: "In review",

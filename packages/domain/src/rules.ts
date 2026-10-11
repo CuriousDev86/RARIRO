@@ -11,6 +11,7 @@ import {
   Invoice,
   InvoiceOrigin,
   InvoiceStatus,
+  isFirstMovementOnlyEvent,
   isHomeBaseEvent,
   serializeForCompare,
 } from "./invoice";
@@ -24,6 +25,8 @@ export function hasExpenseSection(invoice: Pick<Invoice, "noExpenses" | "expense
 export type InvoiceCompleteOpts = {
   /** Last leg of the shift, or a report with no shift. Earlier stay-out legs skip home base. */
   includeHomeBase?: boolean;
+  /** Leg 1 (or a one-off report). Later legs skip “on the way to location”. */
+  firstMovement?: boolean;
 };
 
 function eventTimeAndMilesFilled(event: Invoice["events"][number]): boolean {
@@ -33,8 +36,13 @@ function eventTimeAndMilesFilled(event: Invoice["events"][number]): boolean {
 function requiredEventsComplete(
   events: Invoice["events"],
   includeHomeBase: boolean,
+  firstMovement: boolean,
 ): boolean {
-  const required = events.filter((event) => includeHomeBase || !isHomeBaseEvent(event.label));
+  const required = events.filter((event) => {
+    if (!includeHomeBase && isHomeBaseEvent(event.label)) return false;
+    if (!firstMovement && isFirstMovementOnlyEvent(event.label)) return false;
+    return true;
+  });
   if (required.length === 0) return false;
   return required.every(eventTimeAndMilesFilled);
 }
@@ -44,7 +52,7 @@ export function driverEventsComplete(
   opts: InvoiceCompleteOpts = {},
 ): boolean {
   if (invoice.ownerRole !== "driver") return true;
-  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false);
+  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false, opts.firstMovement !== false);
 }
 
 export function passengerEventsComplete(
@@ -52,7 +60,7 @@ export function passengerEventsComplete(
   opts: InvoiceCompleteOpts = {},
 ): boolean {
   if (invoice.ownerRole !== "passenger") return true;
-  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false);
+  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false, opts.firstMovement !== false);
 }
 
 export function staffInvoiceComplete(

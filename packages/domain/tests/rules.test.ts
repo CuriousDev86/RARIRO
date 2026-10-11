@@ -29,6 +29,9 @@ import {
   formatDutyTotals,
   groupInvoicesByShift,
   hoursFromEvents,
+  invoiceFillGuide,
+  shouldWarnLastLegBecameOvernight,
+  shiftShapeChangeNotice,
   personShiftInvoiceReady,
   isHomeBaseEvent,
   milesFromEvents,
@@ -175,16 +178,62 @@ describe("staff completeness", () => {
       { id: "e2", label: "UK team arrived PuP", location: "B", occurredAt: "2026-10-10T09:00:00", odometer: 20 },
       { id: "e3", label: "UK team on route to DoP", location: "C", occurredAt: "2026-10-10T09:10:00", odometer: 21 },
       { id: "e4", label: "UK team arrived at DoP", location: "D", occurredAt: "2026-10-10T11:00:00", odometer: 80 },
-      { id: "e5", label: "UK team departing for home base", location: null, occurredAt: null, odometer: null },
-      { id: "e6", label: "UK team at home base", location: null, occurredAt: null, odometer: null },
+      { id: "e5", label: "UK team heading back to base", location: null, occurredAt: null, odometer: null },
+      { id: "e6", label: "UK team back at base", location: null, occurredAt: null, odometer: null },
     ];
     const draft = invoice({ noExpenses: true, events: journey });
     expect(staffInvoiceComplete(draft)).toBe(false);
     expect(staffInvoiceComplete(draft, { includeHomeBase: false })).toBe(true);
-    expect(transitEventsForLeg(false)).toHaveLength(4);
+    expect(transitEventsForLeg(false)).toEqual([
+      "UK team on way to location",
+      "UK team arrived PuP",
+      "UK team on route to DoP",
+      "UK team arrived at DoP",
+      "UK team finish task",
+    ]);
+    expect(transitEventsForLeg(true, { firstMovement: false })).toEqual([
+      "UK team start task at PuP",
+      "UK team on route to DoP",
+      "UK team arrived at DoP",
+      "UK team heading back to base",
+      "UK team back at base",
+    ]);
     expect(transitEventsForLeg(true)).toHaveLength(6);
-    expect(isHomeBaseEvent("UK team at home base")).toBe(true);
+    expect(isHomeBaseEvent("UK team back at base")).toBe(true);
     expect(isHomeBaseEvent("UK team arrived at DoP")).toBe(false);
+    expect(invoiceFillGuide({ includeHomeBase: true, leg: 1, lastLeg: 1 }).kicker).toContain("one report");
+    expect(invoiceFillGuide({ includeHomeBase: false, leg: 1, lastLeg: 2, nextReference: "A22361" }).body).toContain(
+      "A22361",
+    );
+    expect(invoiceFillGuide({ includeHomeBase: true, leg: 2, lastLeg: 2 }).kicker).toContain("last leg");
+    expect(
+      shouldWarnLastLegBecameOvernight({
+        tripLeg: 1,
+        isLast: false,
+        hasFinishTask: false,
+        hasHomeBaseRows: true,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldWarnLastLegBecameOvernight({
+        tripLeg: 2,
+        isLast: false,
+        hasFinishTask: false,
+        hasHomeBaseRows: true,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldWarnLastLegBecameOvernight({
+        tripLeg: 2,
+        isLast: false,
+        hasFinishTask: true,
+        hasHomeBaseRows: true,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(false);
+    expect(shiftShapeChangeNotice({ nextReference: "A3" })).toContain("Finish task");
   });
 });
 
@@ -323,6 +372,17 @@ describe("hours", () => {
           { tripId: "t2", userId: "dana", status: AssignmentStatus.Forfeited },
         ],
         invoices: onlyFirst,
+      }),
+    ).toBe(true);
+    expect(
+      personShiftInvoiceReady({
+        userId: "dana",
+        assignments: [
+          ...assignments,
+          { tripId: "other-shift", userId: "dana", status: AssignmentStatus.PendingAccept },
+        ],
+        invoices: onlyFirst,
+        tripIds: ["t1"],
       }),
     ).toBe(true);
   });
