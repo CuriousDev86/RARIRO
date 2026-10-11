@@ -57,7 +57,7 @@ export default function CustomInvoiceScreen() {
       <Text style={ui.title}>Extra report</Text>
       <Text style={ui.sub}>
         Use this when the job is not on Your trips, or after you dismissed an unsent report. It still goes to the
-        office for review.
+        Admin for review.
       </Text>
       <TextInput
         style={ui.input}

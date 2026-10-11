@@ -108,7 +108,7 @@ export default function ProfileScreen() {
         {email ? <Text style={ui.sub}>{email}</Text> : null}
         <Text style={ui.sub}>
           Phone, personal car, and bank for pay. Other field staff cannot see this. Name and email are changed by the
-          office on People.
+          Admin on People.
         </Text>
 
         <Field label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
@@ -129,8 +129,8 @@ export default function ProfileScreen() {
         <Pressable style={ui.button} onPress={save}>
           <Text style={ui.buttonText}>Save</Text>
         </Pressable>
-        <Pressable style={ui.link} onPress={logout}>
-          <Text style={ui.linkText}>Log out</Text>
+        <Pressable style={ui.navItem} hitSlop={8} onPress={logout}>
+          <Text style={ui.navItemText}>Log out</Text>
         </Pressable>
         <FieldNav current="/profile" />
       </ScrollView>

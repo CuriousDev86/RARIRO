@@ -100,11 +100,11 @@ export function AdminInvoiceOps({
           disabled={pending || people.length === 0}
           className="md:col-span-2 rounded-lg bg-[#c44b3c] py-2.5 font-medium text-white disabled:opacity-60"
         >
-          {pending ? "Creating…" : "Create office report"}
+          {pending ? "Creating…" : "Create admin report"}
         </button>
       </form>
       {invoices.length === 0 ? (
-        <p className="text-sm text-[#8b9aab]">No office-filed reports waiting to print.</p>
+        <p className="text-sm text-[#8b9aab]">No admin-filed reports waiting to print.</p>
       ) : (
         <ul className="space-y-3">
           {invoices.map((inv) => (
@@ -288,7 +288,7 @@ function AdminInvoiceEditor({
               Add expense
             </button>
           ) : null}
-          <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} />
+          <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} />
           {message ? <p className="text-sm text-[#8b9aab]">{message}</p> : null}
           <button
             type="button"

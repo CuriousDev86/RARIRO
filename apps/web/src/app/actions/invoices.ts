@@ -3,6 +3,7 @@
 /** Admin review queue for staff-origin transit reports (accept or return). */
 import {
   AccountRole,
+  AssignmentStatus,
   DEFAULT_TRANSIT_EVENTS,
   InvoiceOrigin,
   InvoiceStatus,
@@ -19,6 +20,9 @@ import {
   compareHistoryNewestFirst,
   compareJobThenLeg,
   nextStatusAfterExport,
+  personShiftInvoiceReady,
+  shiftLabel,
+  tripIsLastShiftLeg,
 } from "@rariro/domain";
 import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
@@ -35,10 +39,15 @@ export type InvoiceListItem = {
   owner_role: string;
   counterpart_name: string | null;
   assignment_id?: string | null;
+  trip_id?: string | null;
   trip_reference: string | null;
   route: string | null;
   job_date: string | null;
   trip_leg: number | null;
+  shift_id?: string | null;
+  include_home_base?: boolean;
+  shift_label?: string | null;
+  shift_invoice_ready?: boolean;
   title: string | null;
   return_reason: string | null;
   no_expenses: boolean;
@@ -91,8 +100,81 @@ async function attachBodies(supabase: SupabaseClient, rows: InvoiceRow[]): Promi
   }));
 }
 
+async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListItem[]): Promise<InvoiceListItem[]> {
+  const tripIds = [...new Set(invoices.map((i) => i.trip_id).filter((id): id is string => Boolean(id)))];
+  if (tripIds.length === 0) {
+    return invoices.map((i) => ({
+      ...i,
+      shift_id: i.shift_id ?? null,
+      include_home_base: true,
+      shift_invoice_ready: true,
+    }));
+  }
+  const { data: own } = await supabase.from("trips").select("id, shift_id, leg, job_date, reference").in("id", tripIds);
+  const shiftIds = [...new Set((own ?? []).map((t) => t.shift_id).filter((id): id is string => Boolean(id)))];
+  const { data: siblings } = shiftIds.length
+    ? await supabase.from("trips").select("id, shift_id, leg, job_date, reference").in("shift_id", shiftIds)
+    : { data: [] as { id: string; shift_id: string; leg: number; job_date: string | null; reference: string }[] };
+  const allTrips = siblings ?? [];
+  const shiftTrips = allTrips.map((t) => ({ id: t.id, shiftId: t.shift_id, leg: t.leg }));
+  const labelByShift = new Map<string, string>();
+  for (const shiftId of shiftIds) {
+    const trips = allTrips.filter((t) => t.shift_id === shiftId);
+    labelByShift.set(
+      shiftId,
+      shiftLabel(trips.map((t) => ({ jobDate: t.job_date, leg: t.leg, reference: t.reference }))),
+    );
+  }
+  const allTripIds = [...new Set(allTrips.map((t) => t.id))];
+  const [{ data: asgs }, { data: shiftInvoices }] = await Promise.all([
+    allTripIds.length
+      ? supabase.from("assignments").select("trip_id, user_id, status").in("trip_id", allTripIds)
+      : Promise.resolve({ data: [] as { trip_id: string; user_id: string; status: string }[] }),
+    allTripIds.length
+      ? supabase.from("invoices").select("trip_id, owner_id, status").in("trip_id", allTripIds)
+      : Promise.resolve({ data: [] as { trip_id: string | null; owner_id: string; status: string }[] }),
+  ]);
+  const assignments = (asgs ?? []).map((a) => ({
+    tripId: a.trip_id,
+    userId: a.user_id,
+    status: a.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus],
+  }));
+  const invoiceRows = (shiftInvoices ?? []).map((i) => ({
+    tripId: i.trip_id,
+    ownerId: i.owner_id,
+    status: i.status,
+  }));
+  const metaByTrip = Object.fromEntries(
+    (own ?? []).map((t) => [
+      t.id,
+      {
+        shift_id: t.shift_id as string | null,
+        last: tripIsLastShiftLeg({ id: t.id, shiftId: t.shift_id, leg: t.leg }, shiftTrips),
+        label: t.shift_id ? labelByShift.get(t.shift_id) ?? null : null,
+      },
+    ]),
+  );
+  return invoices.map((i) => {
+    const meta = i.trip_id ? metaByTrip[i.trip_id] : undefined;
+    const ownerId = i.owner_id;
+    return {
+      ...i,
+      shift_id: meta?.shift_id ?? i.shift_id ?? null,
+      include_home_base: meta ? meta.last : true,
+      shift_label: meta?.label ?? null,
+      shift_invoice_ready: ownerId
+        ? personShiftInvoiceReady({ userId: ownerId, assignments, invoices: invoiceRows })
+        : false,
+    };
+  });
+}
+
+async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
+  return attachShiftIds(supabase, await attachBodies(supabase, rows));
+}
+
 const invoiceSelect =
-  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_reference, route, job_date, trip_leg, title, return_reason, no_expenses, hourly_rate, exported_at";
+  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_id, trip_reference, route, job_date, trip_leg, title, return_reason, no_expenses, hourly_rate, exported_at";
 
 export async function listWorkingInvoices(): Promise<{ invoices: InvoiceListItem[]; error: string | null }> {
   try {
@@ -105,7 +187,7 @@ export async function listWorkingInvoices(): Promise<{ invoices: InvoiceListItem
       .is("backlog_dismissed_at", null)
       .order("job_date", { ascending: true, nullsFirst: false });
     if (error) return { invoices: [], error: error.message };
-    const invoices = await attachBodies(supabase, data ?? []);
+    const invoices = await hydrateInvoices(supabase, data ?? []);
     return {
       invoices: invoices.sort((a, b) => compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg })),
       error: null,
@@ -125,7 +207,7 @@ export async function listAdminInvoices(): Promise<{ invoices: InvoiceListItem[]
       .neq("status", InvoiceStatus.Exported)
       .order("job_date", { ascending: true, nullsFirst: false });
     if (error) return { invoices: [], error: error.message };
-    const invoices = await attachBodies(supabase, data ?? []);
+    const invoices = await hydrateInvoices(supabase, data ?? []);
     return {
       invoices: invoices.sort((a, b) => compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg })),
       error: null,
@@ -286,7 +368,7 @@ export async function listAcceptedForExport(): Promise<{ invoices: InvoiceListIt
       .eq("status", InvoiceStatus.Accepted)
       .is("backlog_dismissed_at", null);
     if (error) return { invoices: [], error: error.message };
-    const invoices = await attachBodies(supabase, data ?? []);
+    const invoices = await hydrateInvoices(supabase, data ?? []);
     return {
       invoices: invoices.sort((a, b) => compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg })),
       error: null,
@@ -304,7 +386,7 @@ export async function listExportedInvoices(): Promise<{ invoices: InvoiceListIte
       .select(invoiceSelect)
       .eq("status", InvoiceStatus.Exported);
     if (error) return { invoices: [], error: error.message };
-    const invoices = await attachBodies(supabase, data ?? []);
+    const invoices = await hydrateInvoices(supabase, data ?? []);
     return {
       invoices: invoices.sort((a, b) =>
         compareHistoryNewestFirst({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
@@ -322,7 +404,7 @@ export async function getInvoiceForExport(invoiceId: string): Promise<{ invoice:
     const { data, error } = await supabase.from("invoices").select(invoiceSelect).eq("id", invoiceId).maybeSingle();
     if (error) return { invoice: null, error: error.message };
     if (!data) return { invoice: null, error: "Invoice not found." };
-    const [invoice] = await attachBodies(supabase, [data]);
+    const [invoice] = await hydrateInvoices(supabase, [data]);
     if (invoice.counterpart_name) return { invoice, error: null };
     if (!invoice.assignment_id) return { invoice, error: null };
     const { data: asg } = await supabase.from("assignments").select("id, car_id").eq("id", invoice.assignment_id).maybeSingle();
@@ -344,6 +426,36 @@ export async function getInvoiceForExport(invoiceId: string): Promise<{ invoice:
     return { invoice: { ...invoice, counterpart_name: profile.full_name }, error: null };
   } catch (e) {
     return { invoice: null, error: e instanceof Error ? e.message : "Failed to load invoice." };
+  }
+}
+
+export async function getShiftPersonInvoices(
+  shiftId: string,
+  ownerId: string,
+): Promise<{ invoices: InvoiceListItem[]; ready: boolean; error: string | null }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: trips, error: tripError } = await supabase.from("trips").select("id").eq("shift_id", shiftId);
+    if (tripError) return { invoices: [], ready: false, error: tripError.message };
+    const tripIds = (trips ?? []).map((t) => t.id);
+    if (tripIds.length === 0) return { invoices: [], ready: false, error: "Shift not found." };
+    const { data, error } = await supabase
+      .from("invoices")
+      .select(invoiceSelect)
+      .eq("owner_id", ownerId)
+      .in("trip_id", tripIds)
+      .is("backlog_dismissed_at", null);
+    if (error) return { invoices: [], ready: false, error: error.message };
+    const invoices = await hydrateInvoices(supabase, data ?? []);
+    return {
+      invoices: invoices.sort((a, b) =>
+        compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
+      ),
+      ready: invoices[0]?.shift_invoice_ready === true,
+      error: null,
+    };
+  } catch (e) {
+    return { invoices: [], ready: false, error: e instanceof Error ? e.message : "Failed to load shift invoice." };
   }
 }
 
@@ -413,6 +525,27 @@ export async function markInvoiceExported(invoiceId: string): Promise<{ ok: true
   } catch (e) {
     return { ok: false, error: e instanceof AuthError || e instanceof Error ? e.message : "Could not export invoice." };
   }
+}
+
+export async function markShiftPersonExported(
+  shiftId: string,
+  ownerId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { invoices, ready, error } = await getShiftPersonInvoices(shiftId, ownerId);
+  if (error) return { ok: false, error };
+  if (!ready) {
+    return { ok: false, error: "Waiting for remaining legs on this shift. Accept those reports, or retract this person from later legs if they dropped out." };
+  }
+  const exportable = invoices.filter((i) => i.status === InvoiceStatus.Accepted || i.status === InvoiceStatus.Exported);
+  if (exportable.length === 0) {
+    return { ok: false, error: "Accept the reports on Invoices before printing the shift invoice." };
+  }
+  for (const inv of exportable) {
+    if (inv.status === InvoiceStatus.Exported) continue;
+    const result = await markInvoiceExported(inv.id);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
 }
 
 export async function acceptInvoice(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {

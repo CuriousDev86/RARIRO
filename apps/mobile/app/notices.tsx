@@ -82,7 +82,7 @@ export default function NoticesScreen() {
       }
     >
       <Text style={ui.title}>Notices</Text>
-      <Text style={ui.sub}>When the office sends a report back or prints it, it lands here. Newest first. Tap one to open the report.</Text>
+      <Text style={ui.sub}>When Admin sends a report back or prints it, it lands here. Newest first. Tap one to open the report.</Text>
       {error ? <Text style={ui.error}>{error}</Text> : null}
       {items.length === 0 ? <Text style={ui.sub}>No notices yet.</Text> : null}
       {items.map((item) => (

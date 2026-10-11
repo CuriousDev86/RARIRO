@@ -7,6 +7,7 @@ import {
   displayInvoiceTitle,
   formatJobDate,
   hoursFromEvents,
+  isHomeBaseEvent,
   milesFromEvents,
   timePay,
   serializeForCompare,
@@ -27,6 +28,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { ensureDraftInvoice } from "../../lib/ensure-draft-invoice";
 import { leaveDetail } from "../../lib/nav";
 import { InvoiceStatusBadge } from "../../lib/status-badge";
 import { colors, ui } from "../../lib/ui";
@@ -85,34 +87,51 @@ export default function InvoiceScreen() {
   const [linkedAssignmentId, setLinkedAssignmentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
+  const [includeHomeBase, setIncludeHomeBase] = useState(true);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
-    if (!session.session || !assignmentId) {
+    const id = Array.isArray(assignmentId) ? assignmentId[0] : assignmentId;
+    if (!session.session || !id) {
       router.replace("/");
       return;
     }
-    const { data: byAssignment } = await supabase
+    const uid = session.session.user.id;
+    setLinkedAssignmentId(id);
+    const { data: asgRow } = await supabase.from("assignments").select("status").eq("id", id).eq("user_id", uid).maybeSingle();
+    if (asgRow?.status) setAssignmentStatus(asgRow.status);
+
+    const invoiceSelect =
+      "id, assignment_id, trip_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate";
+    const { data: byAssignment, error: byAsgError } = await supabase
       .from("invoices")
-      .select(
-        "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate",
-      )
-      .eq("assignment_id", assignmentId)
-      .eq("owner_id", session.session.user.id)
+      .select(invoiceSelect)
+      .eq("assignment_id", id)
+      .eq("owner_id", uid)
       .maybeSingle();
-    const { data: byId } = byAssignment
-      ? { data: byAssignment }
-      : await supabase
-          .from("invoices")
-          .select(
-            "id, assignment_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate",
-          )
-          .eq("id", assignmentId)
-          .eq("owner_id", session.session.user.id)
-          .maybeSingle();
-    const invoice = byAssignment ?? byId ?? null;
+    const { data: byId, error: byIdError } = byAssignment
+      ? { data: byAssignment, error: null }
+      : await supabase.from("invoices").select(invoiceSelect).eq("id", id).eq("owner_id", uid).maybeSingle();
+    let invoice = byAssignment ?? byId ?? null;
+    if (!invoice && asgRow && ["live", "completed", "forfeited"].includes(asgRow.status)) {
+      const created = await ensureDraftInvoice(id, uid);
+      if ("error" in created) {
+        setMessageOk(false);
+        setMessage(created.error);
+        return;
+      }
+      const { data: createdRow } = await supabase.from("invoices").select(invoiceSelect).eq("id", created.invoiceId).maybeSingle();
+      invoice = createdRow;
+    }
     if (!invoice) {
-      setMessage("No draft yet. Accept the trip first.");
+      setMessageOk(false);
+      setMessage(
+        byAsgError?.message ||
+          byIdError?.message ||
+          (asgRow?.status === "pending_accept" || asgRow?.status === "accepted"
+            ? "Start the trip before opening the report."
+            : "Could not load this report."),
+      );
       return;
     }
     setInvoiceId(invoice.id);
@@ -140,6 +159,14 @@ export default function InvoiceScreen() {
       setAssignmentStatus(asg?.status ?? null);
     } else {
       setAssignmentStatus(null);
+    }
+    if (invoice.trip_id) {
+      const { data: lastLeg, error: lastError } = await supabase.rpc("trip_is_last_shift_leg", {
+        p_trip_id: invoice.trip_id,
+      });
+      setIncludeHomeBase(lastError ? true : lastLeg === true);
+    } else {
+      setIncludeHomeBase(true);
     }
     const { data: ev } = await supabase
       .from("invoice_events")
@@ -365,7 +392,11 @@ export default function InvoiceScreen() {
       exportedAt: null,
       hourlyRate,
     };
-    const check = canSubmitForReview({ id: session.session.user.id, accountRole: AccountRole.Field }, mapped);
+    const check = canSubmitForReview(
+      { id: session.session.user.id, accountRole: AccountRole.Field },
+      mapped,
+      { includeHomeBase },
+    );
     if (!check.ok) {
       setBusy(false);
       setMessageOk(false);
@@ -402,6 +433,13 @@ export default function InvoiceScreen() {
     );
   }
 
+  function confirmCompleteJob() {
+    Alert.alert("Complete this trip?", "This ends the trip for everyone still live on both cars. Unsent reports move to Unsent reports.", [
+      { text: "Go back" },
+      { text: "Complete trip", onPress: () => void completeJob() },
+    ]);
+  }
+
   async function completeJob() {
     if (!linkedAssignmentId) return;
     setBusy(true);
@@ -422,13 +460,16 @@ export default function InvoiceScreen() {
 
   const editable = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
   const isPassenger = ownerRole === TripRole.Passenger;
+  const visibleEvents = events.filter(
+    (e) => includeHomeBase || !isHomeBaseEvent(e.label) || Boolean(e.occurred_time) || e.odometer != null,
+  );
   const hours = hoursFromEvents(
-    events.map((e) => {
+    visibleEvents.map((e) => {
       const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
       return { occurredAt: stamp.ok ? stamp.iso : null };
     }),
   );
-  const miles = milesFromEvents(events.map((e) => ({ odometer: e.odometer })));
+  const miles = milesFromEvents(visibleEvents.map((e) => ({ odometer: e.odometer })));
   const pay = timePay(hours, hourlyRate);
 
   return (
@@ -438,6 +479,9 @@ export default function InvoiceScreen() {
       <Text style={[ui.cardTitle, { marginTop: 8 }]}>{header}</Text>
       <Text style={ui.sub}>
         This is your transit report. Fill times and places, then send it for review. Date is DD:MM:YY. Time is HH:MM.
+        {includeHomeBase
+          ? " Last leg of this shift — include departing for home base and at home base."
+          : " Not the last leg — stop at drop. Home base is on the last leg."}
       </Text>
       <View style={{ marginBottom: 12 }}>
         <InvoiceStatusBadge status={status} />
@@ -451,7 +495,7 @@ export default function InvoiceScreen() {
         value={title}
         onChangeText={setTitle}
       />
-      {events.map((row) => (
+      {visibleEvents.map((row) => (
         <View key={row.id} style={ui.card}>
           <Text style={[ui.cardTitle, { marginTop: 0, marginBottom: 8 }]}>{row.label}</Text>
           <Text style={ui.fieldLabel}>Location</Text>
@@ -634,15 +678,15 @@ export default function InvoiceScreen() {
         </>
       ) : null}
       {assignmentStatus === "live" ? (
-        <Pressable style={ui.button} onPress={completeJob} disabled={busy}>
-          <Text style={ui.buttonText}>Complete job</Text>
+        <Pressable style={ui.button} onPress={confirmCompleteJob} disabled={busy}>
+          <Text style={ui.buttonText}>Complete trip</Text>
         </Pressable>
       ) : null}
       {assignmentStatus === "completed" && status === InvoiceStatus.Returned ? (
         <Text style={ui.sub}>This job is complete. Finish the returned report here, then resubmit.</Text>
       ) : null}
-      <Pressable style={ui.link} onPress={() => leaveDetail()}>
-        <Text style={ui.linkText}>Back</Text>
+      <Pressable style={ui.navItem} hitSlop={8} onPress={() => leaveDetail()}>
+        <Text style={ui.navItemText}>Back</Text>
       </Pressable>
     </ScrollView>
     </KeyboardAvoidingView>

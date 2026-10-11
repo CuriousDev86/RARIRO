@@ -17,8 +17,8 @@ export function FieldNav({ current }: { current: (typeof PAGES)[number]["href"] 
       <Text style={ui.kicker}>Menu</Text>
       {PAGES.filter((page) => page.href !== current).map((page) => (
         <Link key={page.href} href={page.href} replace asChild>
-          <Pressable style={ui.link}>
-            <Text style={ui.linkText}>{page.label}</Text>
+          <Pressable style={ui.navItem} hitSlop={8}>
+            <Text style={ui.navItemText}>{page.label}</Text>
           </Pressable>
         </Link>
       ))}

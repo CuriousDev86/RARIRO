@@ -52,6 +52,13 @@ export const ui = StyleSheet.create({
   secondaryText: { color: colors.text, fontWeight: "600" },
   link: { marginTop: 16 },
   linkText: { color: colors.accent, fontWeight: "600" },
+  navItem: {
+    minHeight: 48,
+    paddingVertical: 14,
+    justifyContent: "center",
+    marginTop: 4,
+  },
+  navItemText: { color: colors.accent, fontWeight: "600", fontSize: 17 },
   error: { color: colors.accent, marginBottom: 12 },
   msg: { color: colors.ok, marginBottom: 12 },
   badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },

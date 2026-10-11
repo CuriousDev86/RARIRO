@@ -26,9 +26,15 @@ import {
   canViewWorkingInvoice,
   crewDisplayOrder,
   exportHistoryLabel,
+  formatDutyTotals,
+  groupInvoicesByShift,
   hoursFromEvents,
+  personShiftInvoiceReady,
+  isHomeBaseEvent,
   milesFromEvents,
+  personDutyTotals,
   timePay,
+  transitEventsForLeg,
   nextStatusAfterExport,
   serializeForCompare,
   staffInvoiceComplete,
@@ -162,6 +168,24 @@ describe("staff completeness", () => {
     });
     expect(staffInvoiceComplete(passenger)).toBe(true);
   });
+
+  it("does not require home-base events until the last leg of the shift", () => {
+    const journey = [
+      { id: "e1", label: "UK team on way to location", location: "A", occurredAt: "2026-10-10T08:00:00", odometer: 10 },
+      { id: "e2", label: "UK team arrived PuP", location: "B", occurredAt: "2026-10-10T09:00:00", odometer: 20 },
+      { id: "e3", label: "UK team on route to DoP", location: "C", occurredAt: "2026-10-10T09:10:00", odometer: 21 },
+      { id: "e4", label: "UK team arrived at DoP", location: "D", occurredAt: "2026-10-10T11:00:00", odometer: 80 },
+      { id: "e5", label: "UK team departing for home base", location: null, occurredAt: null, odometer: null },
+      { id: "e6", label: "UK team at home base", location: null, occurredAt: null, odometer: null },
+    ];
+    const draft = invoice({ noExpenses: true, events: journey });
+    expect(staffInvoiceComplete(draft)).toBe(false);
+    expect(staffInvoiceComplete(draft, { includeHomeBase: false })).toBe(true);
+    expect(transitEventsForLeg(false)).toHaveLength(4);
+    expect(transitEventsForLeg(true)).toHaveLength(6);
+    expect(isHomeBaseEvent("UK team at home base")).toBe(true);
+    expect(isHomeBaseEvent("UK team arrived at DoP")).toBe(false);
+  });
 });
 
 describe("journey copy and backlog", () => {
@@ -249,6 +273,58 @@ describe("hours", () => {
   it("counts miles from first to last odometer reading", () => {
     expect(milesFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(156);
     expect(milesFromEvents([{ odometer: 10 }])).toBe(null);
+  });
+
+  it("groups reports by shift and totals hours and miles per person across legs", () => {
+    const danaL1 = {
+      id: "i1",
+      shiftId: "s1",
+      tripLeg: 1,
+      jobDate: "2026-10-10",
+      tripReference: "A",
+      ownerKey: "dana",
+      ownerName: "Dana",
+      hours: 8,
+      miles: 100,
+    };
+    const danaL2 = { ...danaL1, id: "i2", tripLeg: 2, jobDate: "2026-10-11", tripReference: "B", hours: 4.5, miles: 40 };
+    const alexL1 = { ...danaL1, id: "i3", ownerKey: "alex", ownerName: "Alex", hours: 7, miles: 90 };
+    const other = { ...danaL1, id: "i4", shiftId: "s2", tripReference: "C", hours: 2, miles: 10 };
+    const grouped = groupInvoicesByShift([danaL2, alexL1, danaL1, other]);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0].legs.map((l) => l.leg)).toEqual([1, 2]);
+    expect(personDutyTotals([danaL1, danaL2, alexL1])).toEqual([
+      { ownerKey: "alex", ownerName: "Alex", hours: 7, miles: 90 },
+      { ownerKey: "dana", ownerName: "Dana", hours: 12.5, miles: 140 },
+    ]);
+    expect(formatDutyTotals(grouped[0].totals)).toContain("Dana 12.5h · 140 mi");
+    expect(grouped[0].legs[0].totals.find((t) => t.ownerKey === "dana")?.hours).toBe(8);
+  });
+
+  it("holds the final shift invoice until remaining assigned legs are accepted, unless they dropped off", () => {
+    const assignments = [
+      { tripId: "t1", userId: "dana", status: AssignmentStatus.Completed },
+      { tripId: "t2", userId: "dana", status: AssignmentStatus.PendingAccept },
+    ];
+    const onlyFirst = [{ tripId: "t1", ownerId: "dana", status: InvoiceStatus.Accepted }];
+    expect(personShiftInvoiceReady({ userId: "dana", assignments, invoices: onlyFirst })).toBe(false);
+    expect(
+      personShiftInvoiceReady({
+        userId: "dana",
+        assignments: [assignments[0]],
+        invoices: onlyFirst,
+      }),
+    ).toBe(true);
+    expect(
+      personShiftInvoiceReady({
+        userId: "dana",
+        assignments: [
+          assignments[0],
+          { tripId: "t2", userId: "dana", status: AssignmentStatus.Forfeited },
+        ],
+        invoices: onlyFirst,
+      }),
+    ).toBe(true);
   });
 });
 

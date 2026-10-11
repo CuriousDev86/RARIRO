@@ -12,7 +12,7 @@ export default async function PeoplePage() {
     <section>
       <PageIntro
         title="People"
-        lead="Accounts for this company. Field staff use the phone app. Office staff use this website. Driver or passenger is chosen on each trip, not here."
+        lead="Accounts for this company. Field staff use the phone app. Admin use this website. Driver or passenger is chosen on each trip, not here."
         steps={[
           "Create a field account with a first password and hourly rate.",
           "They log in on the phone and add phone, personal car, and bank on Your details.",

@@ -11,6 +11,7 @@ import {
   Invoice,
   InvoiceOrigin,
   InvoiceStatus,
+  isHomeBaseEvent,
   serializeForCompare,
 } from "./invoice";
 import { Actor, FieldRole, isAdmin, isFieldAccount, isFieldRole } from "./roles";
@@ -20,30 +21,47 @@ export function hasExpenseSection(invoice: Pick<Invoice, "noExpenses" | "expense
   return invoice.noExpenses || invoice.expenses.length > 0;
 }
 
-export function driverEventsComplete(invoice: Pick<Invoice, "ownerRole" | "events">): boolean {
-  if (invoice.ownerRole !== "driver") return true;
-  return invoice.events.every((event) => {
-    const hasTime = Boolean(event.occurredAt);
-    const hasOdometer = event.odometer !== null && event.odometer !== undefined;
-    return hasTime && hasOdometer;
-  });
+export type InvoiceCompleteOpts = {
+  /** Last leg of the shift, or a report with no shift. Earlier stay-out legs skip home base. */
+  includeHomeBase?: boolean;
+};
+
+function eventTimeAndMilesFilled(event: Invoice["events"][number]): boolean {
+  return Boolean(event.occurredAt) && event.odometer !== null && event.odometer !== undefined;
 }
 
-export function passengerEventsComplete(invoice: Pick<Invoice, "ownerRole" | "events">): boolean {
+function requiredEventsComplete(
+  events: Invoice["events"],
+  includeHomeBase: boolean,
+): boolean {
+  const required = events.filter((event) => includeHomeBase || !isHomeBaseEvent(event.label));
+  if (required.length === 0) return false;
+  return required.every(eventTimeAndMilesFilled);
+}
+
+export function driverEventsComplete(
+  invoice: Pick<Invoice, "ownerRole" | "events">,
+  opts: InvoiceCompleteOpts = {},
+): boolean {
+  if (invoice.ownerRole !== "driver") return true;
+  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false);
+}
+
+export function passengerEventsComplete(
+  invoice: Pick<Invoice, "ownerRole" | "events">,
+  opts: InvoiceCompleteOpts = {},
+): boolean {
   if (invoice.ownerRole !== "passenger") return true;
-  return invoice.events.every((event) => {
-    const hasTime = Boolean(event.occurredAt);
-    const hasOdometer = event.odometer !== null && event.odometer !== undefined;
-    return hasTime && hasOdometer;
-  });
+  return requiredEventsComplete(invoice.events, opts.includeHomeBase !== false);
 }
 
 export function staffInvoiceComplete(
   invoice: Pick<Invoice, "noExpenses" | "expenses" | "ownerRole" | "events" | "ownerId" | "counterpartId">,
+  opts: InvoiceCompleteOpts = {},
 ): boolean {
   if (!hasExpenseSection(invoice)) return false;
   if (invoice.counterpartId && invoice.counterpartId === invoice.ownerId) return false;
-  return driverEventsComplete(invoice) && passengerEventsComplete(invoice);
+  return driverEventsComplete(invoice, opts) && passengerEventsComplete(invoice, opts);
 }
 
 export function canCreateOwnInvoice(actor: Actor, assignment?: Assignment): boolean {
@@ -94,7 +112,11 @@ export function canEditInvoice(
   return invoice.status === InvoiceStatus.Draft || invoice.status === InvoiceStatus.Returned;
 }
 
-export function canSubmitForReview(actor: Actor, invoice: Invoice): { ok: true } | { ok: false; reason: string } {
+export function canSubmitForReview(
+  actor: Actor,
+  invoice: Invoice,
+  opts: InvoiceCompleteOpts = {},
+): { ok: true } | { ok: false; reason: string } {
   if (!isFieldAccount(actor.accountRole) || invoice.ownerId !== actor.id) {
     return { ok: false, reason: "Only the owner can submit this invoice." };
   }
@@ -104,7 +126,7 @@ export function canSubmitForReview(actor: Actor, invoice: Invoice): { ok: true }
   if (invoice.status !== InvoiceStatus.Draft && invoice.status !== InvoiceStatus.Returned) {
     return { ok: false, reason: "Invoice cannot be submitted in its current status." };
   }
-  if (!staffInvoiceComplete(invoice)) {
+  if (!staffInvoiceComplete(invoice, opts)) {
     return { ok: false, reason: "Invoice is incomplete." };
   }
   if (invoice.status === InvoiceStatus.Returned) {

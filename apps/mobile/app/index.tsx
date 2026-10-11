@@ -34,7 +34,7 @@ export default function LoginScreen() {
       <Text style={ui.kicker}>{APP_NAME}</Text>
       <Text style={[ui.title, { marginTop: 12 }]}>Field sign in</Text>
       <Text style={ui.sub}>
-        This is the phone app for field staff. Your office creates your account and first password. There is no
+        This is the phone app for field staff. Admin creates your account and first password. There is no
         sign-up.
       </Text>
       <TextInput

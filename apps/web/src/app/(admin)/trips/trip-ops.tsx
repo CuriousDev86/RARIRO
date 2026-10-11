@@ -1,8 +1,29 @@
 "use client";
 
-import { assignmentOccupiesSeat, canCloseTripAsHistory, canDiscardIncompleteTrip, carJobStatus, formatJobDate } from "@rariro/domain";
+import {
+  assignmentOccupiesSeat,
+  canCloseTripAsHistory,
+  canDiscardIncompleteTrip,
+  carJobStatus,
+  continuingUserIds,
+  formatJobDate,
+  groupByShiftId,
+  nextShiftLeg,
+  shiftIsClosed,
+  shiftLabel,
+} from "@rariro/domain";
 import { StatusPill } from "@/components/status-pill";
-import { assignSeat, closeTrip, createTrip, deleteTrip, deleteUnusedTrip, discardIncompleteTrip, retractAssignment, type TripListItem } from "@/app/actions/trips";
+import {
+  assignSeat,
+  closeTrip,
+  createNextLeg,
+  createTrip,
+  deleteTrip,
+  deleteUnusedTrip,
+  discardIncompleteTrip,
+  retractAssignment,
+  type TripListItem,
+} from "@/app/actions/trips";
 import type { PersonRow } from "@/app/actions/people";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -27,12 +48,14 @@ function DriverDetails({ person }: { person: PersonRow | undefined }) {
 function TripCard({
   trip,
   fieldOptions,
+  continuesNames,
   onAssign,
   onError,
   onRefresh,
 }: {
   trip: TripListItem;
   fieldOptions: PersonRow[];
+  continuesNames?: string[];
   onAssign: (e: React.FormEvent<HTMLFormElement>, tripId: string) => Promise<void>;
   onError: (message: string | null) => void;
   onRefresh: () => void;
@@ -46,6 +69,9 @@ function TripCard({
           </p>
           <h2 className="text-lg font-medium">{trip.reference}</h2>
           <p className="mt-1 text-sm text-[#8b9aab]">{trip.route ?? "No route"}</p>
+          {continuesNames && continuesNames.length > 0 ? (
+            <p className="mt-1 text-sm text-[#7dcca0]">Continues from last leg: {continuesNames.join(", ")}</p>
+          ) : null}
           <div className="mt-2">
             <StatusPill status={trip.status} />
           </div>
@@ -91,13 +117,13 @@ function TripCard({
             Delete empty trip
           </button>
         ) : null}
-        {trip.assignments.length > 0 && !trip.assignments.some((a) => a.status === "live") ? (
+        {trip.assignments.length > 0 ? (
           <button
             type="button"
             className="text-sm text-[#c44b3c] underline"
             onClick={async () => {
               const ok = window.confirm(
-                `Delete ${trip.reference}? This removes the trip, seats, and invoices filed on it. Other people’s reports that only named this job as a partner stay. This cannot be undone.`,
+                `Delete ${trip.reference}? This removes the trip from every account, including Live, and it will not appear on Past jobs. Seats and invoices filed on it are deleted. Other people’s reports that only named this job as a partner stay. This cannot be undone.`,
               );
               if (!ok) return;
               const result = await deleteTrip(trip.id);
@@ -138,6 +164,10 @@ function TripCard({
                           type="button"
                           className="text-xs text-[#c44b3c] underline"
                           onClick={async () => {
+                            const ok = window.confirm(
+                              `Unassign ${s.full_name} from this leg? If they already sent earlier legs, those can be accepted and printed as their shift invoice. A live seat cannot be unassigned — they must Drop this job on the phone.`,
+                            );
+                            if (!ok) return;
                             const result = await retractAssignment(s.id);
                             if (!result.ok) onError(result.error);
                             else onRefresh();
@@ -200,8 +230,9 @@ export function TripOps({
   const [rearDriverId, setRearDriverId] = useState("");
   const [leadDriverId, setLeadDriverId] = useState("");
   const [showClosed, setShowClosed] = useState(false);
-  const openTrips = trips.filter((t) => t.status !== "closed");
-  const closedTrips = trips.filter((t) => t.status === "closed");
+  const shifts = groupByShiftId(trips.map((t) => ({ ...t, shiftId: t.shift_id })));
+  const openShifts = shifts.filter((g) => !shiftIsClosed(g.trips));
+  const closedShifts = shifts.filter((g) => shiftIsClosed(g.trips));
 
   const fieldOptions = useMemo(
     () => fieldUsers.filter((p) => p.account_role === "field"),
@@ -216,7 +247,6 @@ export function TripOps({
     const fd = new FormData(form);
     const result = await createTrip({
       reference: String(fd.get("reference") ?? ""),
-      leg: Number(fd.get("leg") ?? 1),
       jobDate: String(fd.get("jobDate") ?? ""),
       route: String(fd.get("route") ?? ""),
       carCount,
@@ -258,20 +288,16 @@ export function TripOps({
   return (
     <div className="mt-6 space-y-8">
       <form onSubmit={onCreate} className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
-        <h2 className="md:col-span-2 font-medium">New trip</h2>
+        <h2 className="md:col-span-2 font-medium">New shift — Leg 1</h2>
         <p className="md:col-span-2 text-sm text-[#8b9aab]">
-          Reference is the customer or INTL number. Use the same reference on a later leg. One car is Rear. Two cars
-          are Lead + Rear. Each car needs a driver and a passenger.
+          This starts a duty. Each leg has its own reference, date, and route. Stay-out jobs add Leg 2 on the shift
+          below. One car is Rear. Two cars are Lead + Rear. Each car needs a driver and a passenger.
         </p>
         <label className="text-sm md:col-span-2">
           Trip reference
           <input name="reference" required placeholder="A22040 // INTL-408" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
         </label>
-        <label className="text-sm">
-          Leg
-          <input name="leg" type="number" min={1} defaultValue={1} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
-        </label>
-        <label className="text-sm">
+        <label className="text-sm md:col-span-2">
           Job date
           <input name="jobDate" type="date" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
         </label>
@@ -365,18 +391,18 @@ export function TripOps({
         ) : null}
         {error ? <p className="md:col-span-2 text-sm text-[#c44b3c]">{error}</p> : null}
         <button type="submit" disabled={pending} className="md:col-span-2 rounded-lg bg-[#c44b3c] py-2.5 font-medium text-white disabled:opacity-60">
-          {pending ? "Saving…" : "Create trip"}
+          {pending ? "Saving…" : "Create Leg 1"}
         </button>
       </form>
 
-      {openTrips.length === 0 ? (
-        <p className="text-sm text-[#8b9aab]">No open trips. Create one above. Closed trips are listed at the bottom.</p>
+      {openShifts.length === 0 ? (
+        <p className="text-sm text-[#8b9aab]">No open shifts. Create Leg 1 above. Closed shifts are listed at the bottom.</p>
       ) : null}
 
-      {openTrips.map((trip) => (
-        <TripCard
-          key={trip.id}
-          trip={trip}
+      {openShifts.map((group) => (
+        <ShiftBoard
+          key={group.shiftId}
+          trips={group.trips}
           fieldOptions={fieldOptions}
           onAssign={onAssign}
           onError={setError}
@@ -384,23 +410,23 @@ export function TripOps({
         />
       ))}
 
-      {closedTrips.length > 0 ? (
+      {closedShifts.length > 0 ? (
         <section>
-          <h2 className="font-medium">Closed trips</h2>
-          <p className="mt-2 text-sm text-[#8b9aab]">Finished jobs kept as history. Hidden so this page stays on live work.</p>
+          <h2 className="font-medium">Closed shifts</h2>
+          <p className="mt-2 text-sm text-[#8b9aab]">Finished duties kept as history. Hidden so this page stays on live work.</p>
           <button
             type="button"
             className="mt-3 rounded-lg border border-[#243041] px-3 py-2 text-sm"
             onClick={() => setShowClosed((value) => !value)}
           >
-            {showClosed ? "Hide closed trips" : `Show closed trips (${closedTrips.length})`}
+            {showClosed ? "Hide closed shifts" : `Show closed shifts (${closedShifts.length})`}
           </button>
           {showClosed ? (
             <div className="mt-4 space-y-8">
-              {closedTrips.map((trip) => (
-                <TripCard
-                  key={trip.id}
-                  trip={trip}
+              {closedShifts.map((group) => (
+                <ShiftBoard
+                  key={group.shiftId}
+                  trips={group.trips}
                   fieldOptions={fieldOptions}
                   onAssign={onAssign}
                   onError={setError}
@@ -412,5 +438,242 @@ export function TripOps({
         </section>
       ) : null}
     </div>
+  );
+}
+
+function ShiftBoard({
+  trips,
+  fieldOptions,
+  onAssign,
+  onError,
+  onRefresh,
+}: {
+  trips: TripListItem[];
+  fieldOptions: PersonRow[];
+  onAssign: (e: React.FormEvent<HTMLFormElement>, tripId: string) => Promise<void>;
+  onError: (message: string | null) => void;
+  onRefresh: () => void;
+}) {
+  const ordered = trips.slice().sort((a, b) => a.leg - b.leg);
+  const shiftId = ordered[0]?.shift_id;
+  const open = !shiftIsClosed(ordered);
+  return (
+    <section className="space-y-4 rounded-xl border border-[#243041] p-5">
+      <div>
+        <p className="text-xs uppercase tracking-wide text-[#c44b3c]">Shift</p>
+        <h2 className="mt-1 font-medium">
+          {shiftLabel(ordered.map((t) => ({ jobDate: t.job_date, leg: t.leg, reference: t.reference })))}
+        </h2>
+        <p className="mt-1 text-sm text-[#8b9aab]">
+          {ordered.length === 1 ? "One leg so far." : `${ordered.length} legs.`} Each has its own reference. Crew can
+          change between legs.
+        </p>
+      </div>
+      {ordered.map((trip, index) => {
+        const prev = index > 0 ? ordered[index - 1] : null;
+        const continues = prev
+          ? continuingUserIds(
+              prev.assignments.map((a) => ({ userId: a.user_id, status: a.status })),
+              trip.assignments.map((a) => ({ userId: a.user_id, status: a.status })),
+            )
+          : [];
+        const names = continues
+          .map((id) => trip.assignments.find((a) => a.user_id === id)?.full_name)
+          .filter((n): n is string => Boolean(n));
+        return (
+          <TripCard
+            key={trip.id}
+            trip={trip}
+            fieldOptions={fieldOptions}
+            continuesNames={names}
+            onAssign={onAssign}
+            onError={onError}
+            onRefresh={onRefresh}
+          />
+        );
+      })}
+      {open && shiftId ? (
+        <NextLegForm
+          shiftId={shiftId}
+          nextLeg={nextShiftLeg(ordered)}
+          previous={ordered[ordered.length - 1]}
+          fieldOptions={fieldOptions}
+          onError={onError}
+          onRefresh={onRefresh}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function NextLegForm({
+  shiftId,
+  nextLeg,
+  previous,
+  fieldOptions,
+  onError,
+  onRefresh,
+}: {
+  shiftId: string;
+  nextLeg: number;
+  previous: TripListItem;
+  fieldOptions: PersonRow[];
+  onError: (message: string | null) => void;
+  onRefresh: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [carCount, setCarCount] = useState<1 | 2>(previous.cars.length === 2 ? 2 : 1);
+  const occupying = previous.assignments.filter((a) => assignmentOccupiesSeat(a.status));
+  const rear = previous.cars.find((c) => c.position === "rear");
+  const lead = previous.cars.find((c) => c.position === "lead");
+  const prevRearDriver = occupying.find((a) => a.car_id === rear?.id && a.trip_role === "driver")?.user_id ?? "";
+  const prevRearPassenger = occupying.find((a) => a.car_id === rear?.id && a.trip_role === "passenger")?.user_id ?? "";
+  const prevLeadDriver = occupying.find((a) => a.car_id === lead?.id && a.trip_role === "driver")?.user_id ?? "";
+  const prevLeadPassenger = occupying.find((a) => a.car_id === lead?.id && a.trip_role === "passenger")?.user_id ?? "";
+  const [rearDriverId, setRearDriverId] = useState(prevRearDriver);
+  const [leadDriverId, setLeadDriverId] = useState(prevLeadDriver);
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
+        onClick={() => setOpen(true)}
+      >
+        Add Leg {nextLeg} — same shift, new reference
+      </button>
+    );
+  }
+
+  return (
+    <form
+      className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        setPending(true);
+        onError(null);
+        const fd = new FormData(form);
+        const result = await createNextLeg(shiftId, {
+          reference: String(fd.get("reference") ?? ""),
+          jobDate: String(fd.get("jobDate") ?? ""),
+          route: String(fd.get("route") ?? ""),
+          carCount,
+          rearDriverId: String(fd.get("rearDriverId") ?? ""),
+          rearPassengerId: String(fd.get("rearPassengerId") ?? ""),
+          leadDriverId: carCount === 2 ? String(fd.get("leadDriverId") ?? "") : undefined,
+          leadPassengerId: carCount === 2 ? String(fd.get("leadPassengerId") ?? "") : undefined,
+        });
+        setPending(false);
+        if (!result.ok) {
+          onError(result.error);
+          return;
+        }
+        setOpen(false);
+        onRefresh();
+      }}
+    >
+      <h3 className="md:col-span-2 font-medium">Leg {nextLeg}</h3>
+      <p className="md:col-span-2 text-sm text-[#8b9aab]">
+        Own reference, date, and route. Seats start as the last leg so you can keep a driver and change the passenger
+        or car pair.
+      </p>
+      <label className="text-sm md:col-span-2">
+        Trip reference
+        <input name="reference" required className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+      </label>
+      <label className="text-sm">
+        Job date
+        <input name="jobDate" type="date" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+      </label>
+      <label className="text-sm">
+        Route
+        <input name="route" className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
+      </label>
+      <label className="text-sm md:col-span-2">
+        Cars
+        <select
+          className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+          value={carCount}
+          onChange={(e) => setCarCount(Number(e.target.value) === 2 ? 2 : 1)}
+        >
+          <option value={1}>One car (Rear)</option>
+          <option value={2}>Two cars (Lead + Rear)</option>
+        </select>
+      </label>
+      {carCount === 2 ? (
+        <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
+          <p className="md:col-span-2 font-medium">Lead car</p>
+          <label className="text-sm">
+            Lead driver
+            <select
+              name="leadDriverId"
+              required
+              value={leadDriverId}
+              onChange={(e) => setLeadDriverId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+            >
+              <option value="">Select driver…</option>
+              {fieldOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm">
+            Lead passenger
+            <select name="leadPassengerId" required defaultValue={prevLeadPassenger} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
+              <option value="">Select passenger…</option>
+              {fieldOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : null}
+      <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
+        <p className="md:col-span-2 font-medium">Rear car</p>
+        <label className="text-sm">
+          Rear driver
+          <select
+            name="rearDriverId"
+            required
+            value={rearDriverId}
+            onChange={(e) => setRearDriverId(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+          >
+            <option value="">Select driver…</option>
+            {fieldOptions.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.full_name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          Rear passenger
+          <select name="rearPassengerId" required defaultValue={prevRearPassenger} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
+            <option value="">Select passenger…</option>
+            {fieldOptions.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.full_name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="md:col-span-2 flex flex-wrap gap-2">
+        <button type="submit" disabled={pending} className="rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
+          {pending ? "Saving…" : `Create Leg ${nextLeg}`}
+        </button>
+        <button type="button" className="rounded-lg border border-[#243041] px-3 py-2 text-sm" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }

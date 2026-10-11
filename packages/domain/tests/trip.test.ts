@@ -12,6 +12,7 @@ import {
   formatJobDate,
   canAcceptAssignment,
   canAssignUserToTrip,
+  assignmentStatusAfterCloseAsHistory,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   canFileInvoiceOnTrip,
@@ -146,16 +147,18 @@ describe("assignments", () => {
     });
     expect(canPullCounterpartLive(starter, crew, false)).toBe(true);
     expect(canPullCounterpartLive(starter, crew, true)).toBe(false);
-    expect(canPullCounterpartLive(starter, { ...crew, carId: "lead" }, false)).toBe(false);
+    expect(canPullCounterpartLive(starter, { ...crew, carId: "lead" }, false)).toBe(true);
     expect(canPullCounterpartLive({ ...starter, status: AssignmentStatus.Accepted }, crew, false)).toBe(false);
     expect(shouldGoLiveOnAccept(crew, starter, false)).toBe(true);
     expect(shouldGoLiveOnAccept(crew, starter, true)).toBe(false);
     expect(shouldGoLiveOnAccept(crew, { ...starter, status: AssignmentStatus.Accepted }, false)).toBe(false);
     const ended = { ...starter, status: AssignmentStatus.Completed };
     const liveCrew = { ...crew, status: AssignmentStatus.Live };
+    const otherCarLive = { ...liveCrew, id: "lead-psg", carId: "lead" };
     expect(canPullCounterpartEnd(ended, liveCrew, AssignmentStatus.Completed)).toBe(true);
+    expect(canPullCounterpartEnd(ended, otherCarLive, AssignmentStatus.Completed)).toBe(true);
     expect(canPullCounterpartEnd({ ...starter, status: AssignmentStatus.Forfeited }, liveCrew, AssignmentStatus.Forfeited)).toBe(
-      true,
+      false,
     );
     expect(canPullCounterpartEnd(ended, { ...liveCrew, status: AssignmentStatus.Accepted }, AssignmentStatus.Completed)).toBe(
       false,
@@ -199,13 +202,27 @@ describe("assignments", () => {
     const leadOk = { ...leadWaiting, status: AssignmentStatus.Accepted };
     expect(tripCrewReadyToStart("trip-1", [rearReady, rearPsg, leadOk])).toBe(true);
     expect(canStartAssignment(field, rearReady, [rearReady, rearPsg, leadOk], tripsById).ok).toBe(true);
+    const leg1 = { ...twoCarTrip, id: "trip-1", shiftId: "shift-1", leg: 1 };
+    const leg2 = { ...twoCarTrip, id: "trip-2", shiftId: "shift-1", leg: 2 };
+    const nextLeg = seat({ id: "next", tripId: "trip-2", status: AssignmentStatus.Accepted });
+    expect(
+      canStartAssignment(field, nextLeg, [pendingStart, nextLeg], { "trip-1": leg1, "trip-2": leg2 }).ok,
+    ).toBe(false);
+    expect(
+      canStartAssignment(
+        field,
+        nextLeg,
+        [{ ...pendingStart, status: AssignmentStatus.Completed }, nextLeg],
+        { "trip-1": leg1, "trip-2": leg2 },
+      ).ok,
+    ).toBe(true);
   });
 
-  it("lets admin delete a closed leftover trip, but not one that is still live", () => {
+  it("lets admin delete a trip even if someone is still live", () => {
     expect(canAdminDeleteTrip([{ status: AssignmentStatus.Completed }, { status: AssignmentStatus.Forfeited }]).ok).toBe(
       true,
     );
-    expect(canAdminDeleteTrip([{ status: AssignmentStatus.Live }]).ok).toBe(false);
+    expect(canAdminDeleteTrip([{ status: AssignmentStatus.Live }]).ok).toBe(true);
   });
 
   it("lets the field user forfeit a live trip and lets admin retract anything except live", () => {
@@ -268,5 +285,8 @@ describe("closed history", () => {
     expect(canDiscardIncompleteTrip([accepted, pending]).ok).toBe(true);
     expect(canDiscardIncompleteTrip([live]).ok).toBe(false);
     expect(canDiscardIncompleteTrip([accepted, accepted]).ok).toBe(false);
+    expect(assignmentStatusAfterCloseAsHistory(AssignmentStatus.Live)).toBe(AssignmentStatus.Completed);
+    expect(assignmentStatusAfterCloseAsHistory(AssignmentStatus.Accepted)).toBe(AssignmentStatus.Completed);
+    expect(assignmentStatusAfterCloseAsHistory(AssignmentStatus.Forfeited)).toBe(AssignmentStatus.Forfeited);
   });
 });

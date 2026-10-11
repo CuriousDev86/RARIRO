@@ -110,16 +110,16 @@ describe("two-car live lock", () => {
     expect(canStartAssignment(leadDrv, crew[0], crew, { "trip-1": trip }).ok).toBe(false);
   });
 
-  it("allows Start once the last person accepts, then only that car goes live in the domain check", () => {
+  it("allows Start once the last person accepts — anyone starting takes the whole trip live", () => {
     const ready = crew.map((a) => (a.id === "4" ? { ...a, status: AssignmentStatus.Accepted } : a));
     expect(tripCrewReadyToStart(trip.id, ready)).toBe(true);
     expect(canStartAssignment(rearDrv, ready[2], ready, { "trip-1": trip }).ok).toBe(true);
     expect(canStartAssignment(leadDrv, ready[0], ready, { "trip-1": trip }).ok).toBe(true);
   });
 
-  it("blocks admin delete while anyone is live", () => {
+  it("lets admin delete a trip even while someone is live", () => {
     expect(canAdminDeleteTrip(crew).ok).toBe(true);
-    expect(canAdminDeleteTrip([...crew, asg({ id: "live", status: AssignmentStatus.Live })]).ok).toBe(false);
+    expect(canAdminDeleteTrip([...crew, asg({ id: "live", status: AssignmentStatus.Live })]).ok).toBe(true);
   });
 });
 

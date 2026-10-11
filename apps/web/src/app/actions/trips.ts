@@ -15,16 +15,20 @@ import {
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   canRetractAssignment,
+  canAddShiftLeg,
   defaultCarPosition,
   isClosedHistoryTrip,
+  nextShiftLeg,
   type Assignment,
   type Trip,
 } from "@rariro/domain";
 import { AuthError, requireAdmin } from "@/lib/auth";
+import { createServiceClient } from "@/lib/supabase/admin";
 import { hardDeleteTrip, purgeIncompleteTripAt } from "@/lib/trip-write";
 
 export type TripListItem = {
   id: string;
+  shift_id: string | null;
   reference: string;
   leg: number;
   job_date: string | null;
@@ -46,7 +50,7 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
     const { supabase } = await requireAdmin();
     const { data: trips, error } = await supabase
       .from("trips")
-      .select("id, reference, leg, job_date, route, status")
+      .select("id, shift_id, reference, leg, job_date, route, status")
       .order("job_date", { ascending: true, nullsFirst: false });
     if (error) return { trips: [], error: error.message };
     const ids = (trips ?? []).map((t) => t.id);
@@ -67,6 +71,7 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
       trips: (trips ?? [])
         .map((t) => ({
           id: t.id,
+          shift_id: t.shift_id ?? null,
           reference: t.reference,
           leg: t.leg,
           job_date: t.job_date,
@@ -97,9 +102,8 @@ export async function listTrips(): Promise<{ trips: TripListItem[]; error: strin
   }
 }
 
-export async function createTrip(form: {
+type TripCrewForm = {
   reference: string;
-  leg: number;
   jobDate: string;
   route: string;
   carCount: 1 | 2;
@@ -107,15 +111,28 @@ export async function createTrip(form: {
   rearPassengerId: string;
   leadDriverId?: string;
   leadPassengerId?: string;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+};
+
+export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { ok: false; error: string }> {
   let createdTripId: string | undefined;
+  let createdShiftId: string | undefined;
   try {
     const { supabase, user } = await requireAdmin();
     const reference = form.reference.trim();
     if (!reference) return { ok: false, error: "Trip reference is required." };
-    const leg = Number(form.leg) || 1;
-    if (leg < 1) return { ok: false, error: "Leg must be 1 or higher." };
+    const leg = 1;
     await purgeIncompleteTripAt(reference, leg);
+
+    const { data: shift, error: shiftError } = await supabase.from("shifts").insert({ created_by: user.id }).select("id").single();
+    if (shiftError || !shift) {
+      return {
+        ok: false,
+        error: shiftError?.message?.includes("schema cache") || shiftError?.message?.includes("shifts")
+          ? "Run SQL 0019 so trips can be chained as a shift (Leg 1, 2, 3…)."
+          : (shiftError?.message ?? "Could not start a shift."),
+      };
+    }
+    createdShiftId = shift.id;
 
     const crewIds = [form.rearDriverId, form.rearPassengerId];
     if (form.carCount === 2) {
@@ -153,6 +170,7 @@ export async function createTrip(form: {
     let { data: trip, error } = await supabase
       .from("trips")
       .insert({
+        shift_id: shift.id,
         reference,
         leg,
         job_date: form.jobDate || null,
@@ -167,6 +185,7 @@ export async function createTrip(form: {
       const retry = await supabase
         .from("trips")
         .insert({
+          shift_id: shift.id,
           reference,
           leg,
           job_date: form.jobDate || null,
@@ -247,8 +266,137 @@ export async function createTrip(form: {
       } catch {
         /* best-effort rollback */
       }
+    } else if (createdShiftId) {
+      try {
+        await createServiceClient().from("shifts").delete().eq("id", createdShiftId);
+      } catch {
+        /* best-effort rollback */
+      }
     }
     return { ok: false, error: e instanceof AuthError || e instanceof Error ? e.message : "Could not create trip." };
+  }
+}
+
+export async function createNextLeg(
+  shiftId: string,
+  form: TripCrewForm,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  let createdTripId: string | undefined;
+  try {
+    const { supabase, user } = await requireAdmin();
+    if (!canAddShiftLeg({ id: user.id, accountRole: AccountRole.Admin })) {
+      return { ok: false, error: "Only an admin can add the next leg." };
+    }
+    const reference = form.reference.trim();
+    if (!reference) return { ok: false, error: "Trip reference is required." };
+    const { data: existing, error: shiftError } = await supabase.from("trips").select("id, leg").eq("shift_id", shiftId);
+    if (shiftError || !existing?.length) {
+      return { ok: false, error: shiftError?.message ?? "Shift not found. Run SQL 0019 if this is a new install." };
+    }
+    const leg = nextShiftLeg(existing);
+    await purgeIncompleteTripAt(reference, leg);
+
+    const crewIds = [form.rearDriverId, form.rearPassengerId];
+    if (form.carCount === 2) {
+      if (!form.leadDriverId || !form.leadPassengerId) {
+        return { ok: false, error: "Pick a driver and a passenger for the lead car." };
+      }
+      crewIds.push(form.leadDriverId, form.leadPassengerId);
+    }
+    if (crewIds.some((id) => !id)) {
+      return { ok: false, error: "Pick a driver and a passenger for each car." };
+    }
+    if (new Set(crewIds).size !== crewIds.length) {
+      return { ok: false, error: "Each person can only sit in one seat on this trip." };
+    }
+
+    const { data: people } = await supabase
+      .from("profiles")
+      .select("id, account_role, full_name, personal_vehicle_label, personal_vehicle_registration")
+      .in("id", crewIds);
+    if ((people ?? []).length !== crewIds.length) {
+      return { ok: false, error: "One of the selected people was not found." };
+    }
+    if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
+      return { ok: false, error: "Only field users can be put on a trip." };
+    }
+    const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
+    const caption = (userId: string) => {
+      const p = byId[userId];
+      if (!p) return "Car";
+      const vehicle = [p.personal_vehicle_label, p.personal_vehicle_registration].filter(Boolean).join(" · ");
+      return vehicle ? `${p.full_name} — ${vehicle}` : p.full_name;
+    };
+
+    const { data: trip, error } = await supabase
+      .from("trips")
+      .insert({
+        shift_id: shiftId,
+        reference,
+        leg,
+        job_date: form.jobDate || null,
+        route: form.route.trim() || null,
+        status: TripStatus.Open,
+        created_by: user.id,
+      })
+      .select("id")
+      .single();
+    if (error || !trip) {
+      if (error?.message?.includes("trips_reference_leg_key")) {
+        return { ok: false, error: "That reference is already used on this leg. Pick another reference." };
+      }
+      return { ok: false, error: error?.message ?? "Could not add this leg." };
+    }
+    createdTripId = trip.id;
+    const abort = async (message: string) => {
+      await hardDeleteTrip(trip.id);
+      return { ok: false as const, error: message };
+    };
+
+    const rows = defaultCarPosition(form.carCount).map((position) => ({
+      trip_id: trip.id,
+      position,
+      vehicle_label: position === CarPosition.Lead ? caption(form.leadDriverId!) : caption(form.rearDriverId),
+    }));
+    const { data: cars, error: carError } = await supabase.from("trip_cars").insert(rows).select("id, position");
+    if (carError || !cars) return abort(carError?.message ?? "Could not save cars.");
+
+    const rear = cars.find((c) => c.position === CarPosition.Rear);
+    const lead = cars.find((c) => c.position === CarPosition.Lead);
+    const seats: { carId: string; userId: string; tripRole: "driver" | "passenger" }[] = [];
+    if (rear) {
+      seats.push(
+        { carId: rear.id, userId: form.rearDriverId, tripRole: "driver" },
+        { carId: rear.id, userId: form.rearPassengerId, tripRole: "passenger" },
+      );
+    }
+    if (lead && form.leadDriverId && form.leadPassengerId) {
+      seats.push(
+        { carId: lead.id, userId: form.leadDriverId, tripRole: "driver" },
+        { carId: lead.id, userId: form.leadPassengerId, tripRole: "passenger" },
+      );
+    }
+    if (seats.length !== crewIds.length) return abort("Could not build the full crew. The leg was not saved.");
+    const { error: seatError } = await supabase.from("assignments").insert(
+      seats.map((seat) => ({
+        trip_id: trip.id,
+        car_id: seat.carId,
+        user_id: seat.userId,
+        trip_role: seat.tripRole,
+        status: AssignmentStatus.PendingAccept,
+      })),
+    );
+    if (seatError) return abort(seatError.message);
+    return { ok: true };
+  } catch (e) {
+    if (createdTripId) {
+      try {
+        await hardDeleteTrip(createdTripId);
+      } catch {
+        /* best-effort rollback */
+      }
+    }
+    return { ok: false, error: e instanceof AuthError || e instanceof Error ? e.message : "Could not add this leg." };
   }
 }
 
@@ -330,6 +478,18 @@ export async function closeTrip(tripId: string): Promise<{ ok: true } | { ok: fa
     const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
     const check = canCloseTripAsHistory(rows ?? []);
     if (!check.ok) return { ok: false, error: check.reason };
+    const { error: liveError } = await supabase
+      .from("assignments")
+      .update({ status: AssignmentStatus.Completed })
+      .eq("trip_id", tripId)
+      .eq("status", AssignmentStatus.Live);
+    if (liveError) return { ok: false, error: liveError.message };
+    const { error: acceptedError } = await supabase
+      .from("assignments")
+      .update({ status: AssignmentStatus.Completed })
+      .eq("trip_id", tripId)
+      .eq("status", AssignmentStatus.Accepted);
+    if (acceptedError) return { ok: false, error: acceptedError.message };
     const { error } = await supabase.from("trips").update({ status: TripStatus.Closed }).eq("id", tripId);
     if (error) return { ok: false, error: error.message };
     return { ok: true };
@@ -352,7 +512,7 @@ export async function discardIncompleteTrip(tripId: string): Promise<{ ok: true 
   }
 }
 
-/** Remove a leftover trip (including closed test jobs). Live jobs must be forfeited first. */
+/** Remove a trip from every account. Live seats are deleted too — they do not become Past jobs. */
 export async function deleteTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const { supabase } = await requireAdmin();

@@ -14,9 +14,9 @@ export default async function InvoicesPage() {
         title="Invoices"
         lead="Transit reports from the field. Check what they sent, then accept or send back. Accepted reports move to PDFs."
         steps={[
-          "In review — open the report, then Accept or Return with a reason.",
+          "In review — grouped by shift. Open Shift invoice for one person’s combined hours and miles, or Accept each leg.",
           "Returned — they still need to fix it on the phone.",
-          "Accepted — ready to print from PDFs. Drafts at the bottom are not sent yet.",
+          "Accepted — waits for remaining legs. Unassign dropouts on Trips, then print Shift invoice.",
         ]}
       />
       {staff.error ? <p className="mt-4 text-sm text-[#c44b3c]">{staff.error}</p> : null}

@@ -1,4 +1,4 @@
-import { AssignmentStatus, InvoiceStatus, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
+import { InvoiceStatus, PAST_JOB_ASSIGNMENT_STATUSES, compareHistoryNewestFirst, formatJobDate } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
@@ -35,7 +35,7 @@ export default function HistoryScreen() {
       .from("assignments")
       .select("id, trip_id, trip_role, status")
       .eq("user_id", session.session.user.id)
-      .in("status", [AssignmentStatus.Completed, AssignmentStatus.Forfeited]);
+      .in("status", [...PAST_JOB_ASSIGNMENT_STATUSES]);
     if (qError) {
       setError(qError.message);
       return;
@@ -119,7 +119,7 @@ export default function HistoryScreen() {
     >
       <Text style={ui.title}>Past jobs</Text>
       <Text style={ui.sub}>
-        Jobs you finished or dropped, plus extra reports you already sent. Newest first. When the office prints your
+        Jobs you finished or dropped, plus extra reports you already sent. Newest first. When Admin prints your
         report it shows as Exported.
       </Text>
       {error ? <Text style={ui.error}>{error}</Text> : null}

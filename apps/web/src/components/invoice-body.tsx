@@ -1,4 +1,4 @@
-import { hoursFromEvents, milesFromEvents, timePay } from "@rariro/domain";
+import { hoursFromEvents, isHomeBaseEvent, milesFromEvents, timePay } from "@rariro/domain";
 
 export type InvoiceEventView = {
   label: string;
@@ -36,15 +36,20 @@ export function InvoiceBody({
   noExpenses,
   hourlyRate,
   variant = "admin",
+  includeHomeBase = true,
 }: {
   events: InvoiceEventView[];
   expenses: InvoiceExpenseView[];
   noExpenses: boolean;
   hourlyRate?: number | null;
   variant?: "admin" | "print";
+  includeHomeBase?: boolean;
 }) {
-  const hours = hoursFromEvents(events.map((e) => ({ occurredAt: e.occurred_at })));
-  const miles = milesFromEvents(events.map((e) => ({ odometer: e.odometer })));
+  const visible = events.filter(
+    (e) => includeHomeBase || !isHomeBaseEvent(e.label) || Boolean(e.occurred_at) || e.odometer != null,
+  );
+  const hours = hoursFromEvents(visible.map((e) => ({ occurredAt: e.occurred_at })));
+  const miles = milesFromEvents(visible.map((e) => ({ odometer: e.odometer })));
   const rate = hourlyRate == null || hourlyRate === undefined ? null : Number(hourlyRate);
   const pay = timePay(hours, Number.isFinite(rate as number) ? rate : null);
   const expenseTotal = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -55,7 +60,7 @@ export function InvoiceBody({
   return (
     <div className={`mt-4 space-y-4 text-sm ${print ? "text-black" : ""}`}>
       <ul className="space-y-2">
-        {events.map((e) => (
+        {visible.map((e) => (
           <li key={`${e.label}-${e.occurred_at ?? ""}`} className={box}>
             <p className="font-medium">{e.label}</p>
             <p className={`mt-1 ${muted}`}>

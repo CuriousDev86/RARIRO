@@ -1,8 +1,8 @@
 /**
  * RARIRO OPS — trips, cars, assignments
  *
- * A trip is the admin job. The customer/INTL reference can be reused on a
- * later leg (unique pair is reference + leg).
+ * A trip is one movement on a shift (own reference, date, route). Legs on the
+ * same shift are Leg 1, Leg 2, … Unique pair is still (reference, leg).
  *
  * Cars: min 1, max 2. Each car has a driver and a passenger.
  * Two cars => Lead + Rear. One car => Rear only (never Lead).
@@ -24,6 +24,9 @@
  * completed job is backlog work — they do not go Live again for that trip.
  *
  * Admin closed-history: every occupied seat has at least accepted (accepted, live, or completed).
+ * Closing as history completes every accepted or live seat so the trip leaves Live
+ * and shows on Past jobs. Deleting a trip removes it from field accounts entirely
+ * (including Live) and does not keep it on Past jobs.
  */
 
 import { AccountRole, Actor, TripRole, isAdmin, isFieldAccount } from "./roles";
@@ -68,6 +71,8 @@ export type Trip = {
   route: string | null;
   status: TripStatus;
   cars: TripCar[];
+  /** Legs that belong together as one duty away from home. */
+  shiftId?: string | null;
 };
 
 export const LiveOrigin = {
@@ -202,6 +207,25 @@ export function canCloseTripAsHistory(assignments: Pick<Assignment, "status">[])
   return { ok: true };
 }
 
+/** Close as history ends the job for everyone still occupying a seat. */
+export function assignmentStatusAfterCloseAsHistory(status: AssignmentStatus): AssignmentStatus {
+  if (status === AssignmentStatus.Live || status === AssignmentStatus.Accepted) {
+    return AssignmentStatus.Completed;
+  }
+  return status;
+}
+
+export function crewAfterCloseAsHistory<T extends { status: AssignmentStatus }>(assignments: T[]): T[] {
+  return assignments.map((a) => ({ ...a, status: assignmentStatusAfterCloseAsHistory(a.status) }));
+}
+
+/** Past jobs on the phone: completed or forfeited seats. Deleted trips are gone, so they never match this. */
+export const PAST_JOB_ASSIGNMENT_STATUSES = [AssignmentStatus.Completed, AssignmentStatus.Forfeited] as const;
+
+export function isPastJobAssignmentStatus(status: AssignmentStatus): boolean {
+  return (PAST_JOB_ASSIGNMENT_STATUSES as readonly AssignmentStatus[]).includes(status);
+}
+
 export function canDiscardIncompleteTrip(assignments: Pick<Assignment, "status">[]): { ok: true } | { ok: false; reason: string } {
   if (assignments.some((a) => a.status === AssignmentStatus.Live || a.status === AssignmentStatus.Completed)) {
     return { ok: false, reason: "Someone has already started or completed this trip. It cannot be discarded." };
@@ -278,7 +302,7 @@ export function canStartAssignment(
   actor: Actor,
   assignment: Assignment,
   all: Assignment[],
-  tripsById: Record<string, Pick<Trip, "status">>,
+  tripsById: Record<string, Pick<Trip, "status" | "shiftId" | "leg">>,
 ): { ok: true } | { ok: false; reason: string } {
   if (!isFieldAccount(actor.accountRole) || actor.id !== assignment.userId) {
     return { ok: false, reason: "Only the assigned person can start this trip." };
@@ -296,7 +320,46 @@ export function canStartAssignment(
   if (!tripCrewReadyToStart(assignment.tripId, all)) {
     return { ok: false, reason: "Everyone on this trip must accept before anyone can start." };
   }
+  if (
+    !shiftLegReadyToStart(
+      { id: assignment.tripId, shiftId: trip?.shiftId, leg: trip?.leg ?? 1 },
+      Object.entries(tripsById).map(([id, t]) => ({ id, shiftId: t.shiftId, leg: t.leg ?? 1 })),
+      all,
+    )
+  ) {
+    return { ok: false, reason: "Complete the previous leg before starting this one." };
+  }
   return { ok: true };
+}
+
+/** Occupying seats on this trip are all Completed — earlier legs must reach this before the next can start. */
+export function occupyingSeatsCompleted(
+  tripId: string,
+  assignments: Pick<Assignment, "tripId" | "status">[],
+): boolean {
+  const seats = occupying(assignments.filter((a) => a.tripId === tripId));
+  if (seats.length === 0) return false;
+  return seats.every((a) => a.status === AssignmentStatus.Completed);
+}
+
+/**
+ * Leg 1 can start as soon as the crew has accepted.
+ * Leg 2+ on the same shift waits until every earlier leg is completed.
+ * Accepting the next leg early is fine; Start is not.
+ */
+export function shiftLegReadyToStart(
+  trip: Pick<Trip, "id" | "shiftId" | "leg">,
+  shiftTrips: Pick<Trip, "id" | "shiftId" | "leg">[],
+  assignments: Pick<Assignment, "tripId" | "status">[],
+): boolean {
+  const shiftId = trip.shiftId ?? null;
+  const earlier = shiftTrips.filter((t) => {
+    if (t.id === trip.id) return false;
+    if (!shiftId) return false;
+    return t.shiftId === shiftId && t.leg < trip.leg;
+  });
+  if (shiftId && trip.leg > 1 && earlier.length === 0) return false;
+  return earlier.every((t) => occupyingSeatsCompleted(t.id, assignments));
 }
 
 /** Lead and rear (every occupying seat) must accept before the trip can go Live. */
@@ -309,10 +372,8 @@ export function tripCrewReadyToStart(
   return onTrip.every((a) => a.status !== AssignmentStatus.PendingAccept);
 }
 
-export function canAdminDeleteTrip(assignments: Pick<Assignment, "status">[]): { ok: true } | { ok: false; reason: string } {
-  if (assignments.some((a) => a.status === AssignmentStatus.Live)) {
-    return { ok: false, reason: "Forfeit or complete the live job before deleting this trip." };
-  }
+/** Delete wipes the trip from every account, including Live. It does not become Past jobs. */
+export function canAdminDeleteTrip(_assignments: Pick<Assignment, "status">[]): { ok: true } {
   return { ok: true };
 }
 
@@ -326,7 +387,7 @@ export function canForfeitAssignment(actor: Actor, assignment: Assignment): { ok
   return { ok: true };
 }
 
-/** Either person on the live car may complete; unsent reports move to backlog. */
+/** Anyone Live on the trip may complete; that ends the whole trip. Unsent reports move to backlog. */
 export function canCompleteAssignment(
   actor: Actor,
   assignment: Assignment,
@@ -377,40 +438,44 @@ export function counterpartOnCar(assignment: Assignment, all: Assignment[]): Ass
   );
 }
 
-/** Same car, already accepted, not Live elsewhere — pulled when the starter goes Live. */
+/** Same trip, already accepted, not Live elsewhere — pulled when anyone starts. */
 export function canPullCounterpartLive(
-  starter: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
-  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  starter: Pick<Assignment, "status" | "tripId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "id">,
   counterpartHasLiveElsewhere: boolean,
 ): boolean {
   if (starter.status !== AssignmentStatus.Live) return false;
   if (starter.id === counterpart.id) return false;
-  if (starter.tripId !== counterpart.tripId || starter.carId !== counterpart.carId) return false;
+  if (starter.tripId !== counterpart.tripId) return false;
   if (counterpart.status !== AssignmentStatus.Accepted) return false;
   if (counterpartHasLiveElsewhere) return false;
   return true;
 }
 
-/** Just accepted: go Live immediately if the same-car crewmate is already Live. */
+/** Just accepted: go Live immediately if anyone on this trip is already Live. */
 export function shouldGoLiveOnAccept(
-  assignment: Pick<Assignment, "tripId" | "carId" | "id">,
-  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id"> | undefined,
+  assignment: Pick<Assignment, "tripId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "id"> | undefined,
   hasLiveElsewhere: boolean,
 ): boolean {
   if (hasLiveElsewhere || !counterpart) return false;
   if (counterpart.id === assignment.id) return false;
-  if (counterpart.tripId !== assignment.tripId || counterpart.carId !== assignment.carId) return false;
+  if (counterpart.tripId !== assignment.tripId) return false;
   return counterpart.status === AssignmentStatus.Live;
 }
 
-/** Completing or forfeiting ends the live crewmate in the same car. */
+/**
+ * Complete ends every Live seat on the trip.
+ * Forfeit is personal — the other car (and the rest of this car) stay Live.
+ */
 export function canPullCounterpartEnd(
-  actor: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
-  counterpart: Pick<Assignment, "status" | "tripId" | "carId" | "id">,
+  actor: Pick<Assignment, "status" | "tripId" | "id">,
+  counterpart: Pick<Assignment, "status" | "tripId" | "id">,
   ending: typeof AssignmentStatus.Completed | typeof AssignmentStatus.Forfeited,
 ): boolean {
+  if (ending === AssignmentStatus.Forfeited) return false;
   if (actor.status !== ending) return false;
   if (actor.id === counterpart.id) return false;
-  if (actor.tripId !== counterpart.tripId || actor.carId !== counterpart.carId) return false;
+  if (actor.tripId !== counterpart.tripId) return false;
   return counterpart.status === AssignmentStatus.Live;
 }

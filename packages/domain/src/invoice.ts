@@ -11,7 +11,8 @@
  * are not used.
  */
 
-import { CarPosition, formatJobDate } from "./trip";
+import { shiftLabel } from "./shift";
+import { assignmentOccupiesSeat, CarPosition, compareJobThenLeg, formatJobDate, type AssignmentStatus } from "./trip";
 import { FieldRole, TripRole } from "./roles";
 
 export const InvoiceOrigin = {
@@ -93,14 +94,28 @@ export type Invoice = {
   hourlyRate: number | null;
 };
 
-export const DEFAULT_TRANSIT_EVENTS = [
+export const JOURNEY_TRANSIT_EVENTS = [
   "UK team on way to location",
   "UK team arrived PuP",
   "UK team on route to DoP",
   "UK team arrived at DoP",
+] as const;
+
+export const HOME_BASE_TRANSIT_EVENTS = [
   "UK team departing for home base",
   "UK team at home base",
 ] as const;
+
+export const DEFAULT_TRANSIT_EVENTS = [...JOURNEY_TRANSIT_EVENTS, ...HOME_BASE_TRANSIT_EVENTS] as const;
+
+export function isHomeBaseEvent(label: string): boolean {
+  return (HOME_BASE_TRANSIT_EVENTS as readonly string[]).includes(label);
+}
+
+/** Earlier stay-out legs stop at drop. Home base is only on the last leg of the shift. */
+export function transitEventsForLeg(includeHomeBase: boolean): readonly string[] {
+  return includeHomeBase ? DEFAULT_TRANSIT_EVENTS : JOURNEY_TRANSIT_EVENTS;
+}
 
 export function defaultInvoiceTitle(params: {
   jobDate?: string | null;
@@ -220,4 +235,134 @@ export function serializeForCompare(
       odometer: e.odometer,
     })),
   });
+}
+
+export function sumNullable(values: (number | null | undefined)[]): number | null {
+  const nums = values.filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+  if (nums.length === 0) return null;
+  return Math.round(nums.reduce((sum, n) => sum + n, 0) * 100) / 100;
+}
+
+export type InvoiceShiftSlice = {
+  id: string;
+  shiftId: string | null;
+  tripLeg: number | null;
+  jobDate: string | null;
+  tripReference: string | null;
+  ownerKey: string;
+  ownerName: string;
+  hours: number | null;
+  miles: number | null;
+  shiftCardLabel?: string | null;
+  shiftInvoiceReady?: boolean;
+};
+
+/** True when this person has no unfinished assigned legs left on the shift. */
+export function personShiftInvoiceReady(params: {
+  userId: string;
+  assignments: { tripId: string; userId: string; status: AssignmentStatus }[];
+  invoices: { tripId?: string | null; ownerId?: string; status: string }[];
+}): boolean {
+  const seats = params.assignments.filter(
+    (a) => a.userId === params.userId && assignmentOccupiesSeat(a.status as AssignmentStatus),
+  );
+  if (seats.length === 0) return false;
+  return seats.every((seat) =>
+    params.invoices.some(
+      (inv) =>
+        inv.ownerId === params.userId &&
+        inv.tripId === seat.tripId &&
+        (inv.status === InvoiceStatus.Accepted || inv.status === InvoiceStatus.Exported),
+    ),
+  );
+}
+
+export type PersonDutyTotal = {
+  ownerKey: string;
+  ownerName: string;
+  hours: number | null;
+  miles: number | null;
+};
+
+export function personDutyTotals(
+  invoices: Pick<InvoiceShiftSlice, "ownerKey" | "ownerName" | "hours" | "miles">[],
+): PersonDutyTotal[] {
+  const map = new Map<string, PersonDutyTotal>();
+  for (const inv of invoices) {
+    const cur = map.get(inv.ownerKey) ?? {
+      ownerKey: inv.ownerKey,
+      ownerName: inv.ownerName,
+      hours: null,
+      miles: null,
+    };
+    cur.hours = sumNullable([cur.hours, inv.hours]);
+    cur.miles = sumNullable([cur.miles, inv.miles]);
+    map.set(inv.ownerKey, cur);
+  }
+  return [...map.values()].sort((a, b) => a.ownerName.localeCompare(b.ownerName));
+}
+
+export function formatDutyTotals(totals: PersonDutyTotal[]): string {
+  return totals
+    .map((t) => {
+      const parts = [t.hours != null ? `${t.hours}h` : null, t.miles != null ? `${t.miles} mi` : null].filter(Boolean);
+      return parts.length ? `${t.ownerName} ${parts.join(" · ")}` : t.ownerName;
+    })
+    .join(" · ");
+}
+
+export function groupInvoicesByShift<T extends InvoiceShiftSlice>(invoices: T[]) {
+  const map = new Map<string, T[]>();
+  for (const inv of invoices) {
+    const key = inv.shiftId ?? `solo:${inv.id}`;
+    const list = map.get(key) ?? [];
+    list.push(inv);
+    map.set(key, list);
+  }
+  return [...map.entries()]
+    .map(([shiftId, list]) => {
+      const ordered = list.slice().sort((a, b) =>
+        compareJobThenLeg({ jobDate: a.jobDate, leg: a.tripLeg }, { jobDate: b.jobDate, leg: b.tripLeg }),
+      );
+      const byLeg = new Map<number, T[]>();
+      for (const inv of ordered) {
+        const leg = inv.tripLeg ?? 0;
+        const bucket = byLeg.get(leg) ?? [];
+        bucket.push(inv);
+        byLeg.set(leg, bucket);
+      }
+      const legs = [...byLeg.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([leg, invs]) => ({
+          leg,
+          label: [formatJobDate(invs[0].jobDate), leg ? `Leg ${leg}` : null, invs[0].tripReference ?? "No reference"]
+            .filter(Boolean)
+            .join(" · "),
+          invoices: invs,
+          totals: personDutyTotals(invs),
+        }));
+      const totals = personDutyTotals(ordered);
+      return {
+        shiftId,
+        label:
+          ordered[0]?.shiftCardLabel ||
+          shiftLabel(
+            ordered.map((i) => ({
+              jobDate: i.jobDate,
+              leg: i.tripLeg || 1,
+              reference: i.tripReference ?? "",
+            })),
+          ),
+        totals,
+        totalsLabel: formatDutyTotals(totals),
+        legs,
+        invoices: ordered,
+      };
+    })
+    .sort((a, b) =>
+      compareJobThenLeg(
+        { jobDate: a.invoices[0]?.jobDate, leg: a.invoices[0]?.tripLeg },
+        { jobDate: b.invoices[0]?.jobDate, leg: b.invoices[0]?.tripLeg },
+      ),
+    );
 }

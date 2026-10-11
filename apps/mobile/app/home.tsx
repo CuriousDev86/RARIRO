@@ -1,7 +1,7 @@
 import { AssignmentStatus, LiveOrigin, compareJobThenLeg, formatJobDate, tripCrewReadyToStart } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ensureDraftInvoice } from "../lib/ensure-draft-invoice";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
 import { FieldNav } from "../lib/field-nav";
@@ -17,6 +17,7 @@ type Row = {
   invoiceStatus: string | null;
   liveOrigin: string | null;
   crewReady: boolean;
+  previousReady: boolean;
   trips: {
     id: string;
     reference: string;
@@ -39,6 +40,8 @@ export default function HomeScreen() {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [unreadNotices, setUnreadNotices] = useState(0);
+  const [fullName, setFullName] = useState<string | null>(null);
+  const [phone, setPhone] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -46,10 +49,14 @@ export default function HomeScreen() {
       router.replace("/");
       return;
     }
+    const uid = session.session.user.id;
+    const { data: profile } = await supabase.from("profiles").select("full_name, phone").eq("id", uid).maybeSingle();
+    setFullName(profile?.full_name?.trim() || null);
+    setPhone(profile?.phone?.trim() || null);
     const { data, error: qError } = await supabase
       .from("assignments")
       .select("id, trip_id, trip_role, status, car_id, live_origin")
-      .eq("user_id", session.session.user.id)
+      .eq("user_id", uid)
       .in("status", [AssignmentStatus.PendingAccept, AssignmentStatus.Accepted, AssignmentStatus.Live]);
     if (qError) {
       setError(qError.message);
@@ -72,7 +79,6 @@ export default function HomeScreen() {
       ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
       : { data: [] as { assignment_id: string; status: string }[] };
     let invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
-    const uid = session.session.user.id;
     const unread = await supabase.from("notices").select("id", { count: "exact", head: true }).eq("user_id", uid).is("read_at", null);
     setUnreadNotices(unread.error ? 0 : unread.count ?? 0);
     const tripCrewIds = [...new Set(list.map((r) => r.trip_id))];
@@ -84,6 +90,13 @@ export default function HomeScreen() {
       carId: c.car_id,
       status: c.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus],
     }));
+    const previousByTrip: Record<string, boolean> = {};
+    await Promise.all(
+      tripIds.map(async (tripId) => {
+        const { data, error: prevError } = await supabase.rpc("shift_previous_legs_done", { p_trip_id: tripId });
+        previousByTrip[tripId] = prevError ? tripById[tripId]?.leg === 1 : data === true;
+      }),
+    );
     for (const r of list) {
       if (r.status === AssignmentStatus.Live && !invoiceByAsg[r.id]) {
         const draft = await ensureDraftInvoice(r.id, uid);
@@ -101,6 +114,7 @@ export default function HomeScreen() {
           invoiceStatus: invoiceByAsg[r.id] ?? null,
           liveOrigin: r.live_origin ?? LiveOrigin.Self,
           crewReady: tripCrewReadyToStart(r.trip_id, crewMapped),
+          previousReady: previousByTrip[r.trip_id] ?? (tripById[r.trip_id]?.leg === 1),
           trips: tripById[r.trip_id] ?? null,
         }))
         .sort((a, b) => {
@@ -184,6 +198,13 @@ export default function HomeScreen() {
     router.push(`/invoice/${id}`);
   }
 
+  function confirmForfeit(id: string) {
+    Alert.alert("Drop this job?", "Only you leave. The rest of the trip stays live.", [
+      { text: "Go back" },
+      { text: "Drop this job", style: "destructive", onPress: () => void forfeit(id) },
+    ]);
+  }
+
   async function forfeit(id: string) {
     setError(null);
     const { error: uError } = await supabase
@@ -193,6 +214,13 @@ export default function HomeScreen() {
       .eq("status", AssignmentStatus.Live);
     if (uError) setError(uError.message);
     else await load();
+  }
+
+  function confirmCompleteJob(id: string) {
+    Alert.alert("Complete this trip?", "This ends the trip for everyone still live on both cars. Unsent reports move to Unsent reports.", [
+      { text: "Go back" },
+      { text: "Complete trip", onPress: () => void completeJob(id) },
+    ]);
   }
 
   async function completeJob(id: string) {
@@ -212,30 +240,33 @@ export default function HomeScreen() {
       contentContainerStyle={{ paddingBottom: 40 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#c44b3c" />}
     >
-      <Text style={ui.title}>Your trips</Text>
+      {fullName ? <Text style={styles.hello}>Hello, {fullName}</Text> : <Text style={styles.hello}>Hello</Text>}
+      {phone ? <Text style={styles.phone}>{phone}</Text> : null}
+      <Text style={styles.sectionTitle}>Your trips</Text>
       <Text style={ui.sub}>
-        Jobs assigned to you. Accept each one. When everyone on the trip has accepted, press Start — that takes your
-        car live and opens your report. Finish unsent reports under Unsent reports.
+        Jobs assigned to you. Accept each one — later legs can be accepted early. Start Leg 1 first; Leg 2 waits until
+        that trip is completed. When everyone on a trip has accepted, anyone can press Start — both cars go live.
+        Complete ends the whole trip. Drop this job is only you. Finish unsent reports under Unsent reports.
       </Text>
       {unreadNotices > 0 ? (
         <Pressable style={styles.noticeBanner} onPress={() => router.push("/notices")}>
           <Text style={styles.noticeTitle}>
             {unreadNotices === 1 ? "1 unread notice" : `${unreadNotices} unread notices`}
           </Text>
-          <Text style={styles.noticeBody}>Office returned or printed a report. Open Notices.</Text>
+          <Text style={styles.noticeBody}>Admin returned or printed a report. Open Notices.</Text>
         </Pressable>
       ) : null}
       {crewLive ? (
         <Pressable style={styles.banner} onPress={() => router.push(`/invoice/${crewLive.id}`)}>
-          <Text style={styles.bannerTitle}>Your crew started this job</Text>
+          <Text style={styles.bannerTitle}>This trip is live</Text>
           <Text style={styles.bannerBody}>
-            {formatJobDate(crewLive.trips?.job_date)} · {crewLive.trips?.reference ?? "Trip"} is Live. Open your
-            transit report.
+            {formatJobDate(crewLive.trips?.job_date)} · {crewLive.trips?.reference ?? "Trip"} — someone started, both
+            cars are live. Open your report.
           </Text>
         </Pressable>
       ) : null}
       {error ? <Text style={ui.error}>{error}</Text> : null}
-      {rows.length === 0 ? <Text style={ui.sub}>No jobs yet. Your office creates trips on the website.</Text> : null}
+      {rows.length === 0 ? <Text style={ui.sub}>No jobs yet. Admin creates trips on the website.</Text> : null}
       {rows.map((row) => {
         const trip = Array.isArray(row.trips) ? row.trips[0] : row.trips;
         return (
@@ -258,16 +289,18 @@ export default function HomeScreen() {
             ) : null}
             {row.status === AssignmentStatus.Accepted ? (
               <Pressable
-                style={[ui.button, hasLive || !row.crewReady ? ui.buttonMuted : null]}
+                style={[ui.button, hasLive || !row.crewReady || !row.previousReady ? ui.buttonMuted : null]}
                 onPress={() => start(row.id)}
-                disabled={hasLive || !row.crewReady}
+                disabled={hasLive || !row.crewReady || !row.previousReady}
               >
                 <Text style={ui.buttonText}>
                   {hasLive
                     ? "Start after live trip ends"
-                    : row.crewReady
-                      ? "Start trip"
-                      : "Waiting for everyone on this trip to accept"}
+                    : !row.previousReady
+                      ? "Waiting for previous leg to finish"
+                      : row.crewReady
+                        ? "Start trip (both cars)"
+                        : "Waiting for everyone on this trip to accept"}
                 </Text>
               </Pressable>
             ) : null}
@@ -280,10 +313,10 @@ export default function HomeScreen() {
                     </Text>
                   </Pressable>
                 </Link>
-                <Pressable style={ui.button} onPress={() => completeJob(row.id)}>
-                  <Text style={ui.buttonText}>Complete job</Text>
+                <Pressable style={ui.button} onPress={() => confirmCompleteJob(row.id)}>
+                  <Text style={ui.buttonText}>Complete trip</Text>
                 </Pressable>
-                <Pressable style={ui.secondary} onPress={() => forfeit(row.id)}>
+                <Pressable style={ui.secondary} onPress={() => confirmForfeit(row.id)}>
                   <Text style={ui.secondaryText}>Drop this job</Text>
                 </Pressable>
               </>
@@ -297,6 +330,9 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  hello: { color: "#e8eef4", fontSize: 24, fontWeight: "600", marginTop: 48 },
+  phone: { color: "#8b9aab", fontSize: 15, marginTop: 4 },
+  sectionTitle: { color: "#e8eef4", fontSize: 20, fontWeight: "600", marginTop: 28 },
   banner: {
     borderWidth: 1,
     borderColor: "#2a5a40",

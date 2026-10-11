@@ -15,7 +15,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       <header className="flex items-center justify-between border-b border-[#243041] px-6 py-4">
         <div>
           <p className="text-xs tracking-[0.2em] text-[#c44b3c]">{APP_NAME}</p>
-          <p className="text-sm text-[#8b9aab]">Office</p>
+          <p className="text-sm text-[#8b9aab]">Admin</p>
         </div>
         <AdminNav />
       </header>

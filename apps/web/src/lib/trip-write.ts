@@ -7,6 +7,7 @@ import { createServiceClient } from "@/lib/supabase/admin";
 
 export async function hardDeleteTrip(tripId: string) {
   const service = createServiceClient();
+  const { data: trip } = await service.from("trips").select("id, shift_id").eq("id", tripId).maybeSingle();
   const { data: asg } = await service.from("assignments").select("id").eq("trip_id", tripId);
   const assignmentIds = (asg ?? []).map((a) => a.id);
   await service.from("invoices").delete().eq("trip_id", tripId);
@@ -14,6 +15,10 @@ export async function hardDeleteTrip(tripId: string) {
   await service.from("assignments").delete().eq("trip_id", tripId);
   await service.from("trip_cars").delete().eq("trip_id", tripId);
   await service.from("trips").delete().eq("id", tripId);
+  if (trip?.shift_id) {
+    const { count } = await service.from("trips").select("id", { count: "exact", head: true }).eq("shift_id", trip.shift_id);
+    if (!count) await service.from("shifts").delete().eq("id", trip.shift_id);
+  }
 }
 
 export async function purgeIncompleteTripAt(reference: string, leg: number) {
