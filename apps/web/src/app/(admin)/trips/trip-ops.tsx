@@ -232,8 +232,9 @@ export function TripOps({
   const [rearDriverId, setRearDriverId] = useState("");
   const [leadDriverId, setLeadDriverId] = useState("");
   const [showClosed, setShowClosed] = useState(false);
+  const [showNewShift, setShowNewShift] = useState(true);
   const shifts = groupByShiftId(trips.map((t) => ({ ...t, shiftId: t.shift_id })));
-  const openShifts = shifts.filter((g) => !shiftIsClosed(g.trips));
+  const openShifts = shifts.filter((g) => !shiftIsClosed(g.trips)).slice().reverse();
   const closedShifts = shifts.filter((g) => shiftIsClosed(g.trips));
 
   const fieldOptions = useMemo(
@@ -266,6 +267,7 @@ export function TripOps({
     setCarCount(1);
     setRearDriverId("");
     setLeadDriverId("");
+    setShowNewShift(false);
     router.refresh();
   }
 
@@ -289,8 +291,22 @@ export function TripOps({
 
   return (
     <div className="mt-6 space-y-8">
+      <section className="sticky top-0 z-20 space-y-3 border-b border-[#243041] bg-[#0c1117] py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-medium">New shift — Leg 1</h2>
+            <p className="mt-1 text-sm text-[#8b9aab]">Stays at the top. Hide it when you are working through open shifts.</p>
+          </div>
+          <button
+            type="button"
+            className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
+            onClick={() => setShowNewShift((value) => !value)}
+          >
+            {showNewShift ? "Hide new shift" : "Show new shift"}
+          </button>
+        </div>
+      {showNewShift ? (
       <form onSubmit={onCreate} className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
-        <h2 className="md:col-span-2 font-medium">New shift — Leg 1</h2>
         <p className="md:col-span-2 text-sm text-[#8b9aab]">
           This starts a duty. Each leg has its own reference, date, and route. Stay-out jobs add Leg 2 on the shift
           below. One car is Rear. Two cars are Lead + Rear. Each car needs a driver and a passenger.
@@ -391,14 +407,19 @@ export function TripOps({
             Add field staff on People first. They add their personal car on the phone so the registration shows here.
           </p>
         ) : null}
-        {error ? <p className="md:col-span-2 text-sm text-[#c44b3c]">{error}</p> : null}
         <button type="submit" disabled={pending} className="md:col-span-2 rounded-lg bg-[#c44b3c] py-2.5 font-medium text-white disabled:opacity-60">
           {pending ? "Saving…" : "Create Leg 1"}
         </button>
       </form>
+      ) : null}
+      {error ? <p className="text-sm text-[#c44b3c]">{error}</p> : null}
+      </section>
 
       {openShifts.length === 0 ? (
-        <p className="text-sm text-[#8b9aab]">No open shifts. Create Leg 1 above. Completed shifts are listed at the bottom.</p>
+        <p className="text-sm text-[#8b9aab]">
+          No open shifts. {showNewShift ? "Create Leg 1 above." : "Show new shift at the top to create Leg 1."} Completed
+          shifts are listed at the bottom.
+        </p>
       ) : null}
 
       {openShifts.map((group) => (

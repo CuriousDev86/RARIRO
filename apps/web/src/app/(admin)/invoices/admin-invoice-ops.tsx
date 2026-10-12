@@ -21,6 +21,7 @@ export function AdminInvoiceOps({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [openIds, setOpenIds] = useState<string[]>([]);
+  const [showCreate, setShowCreate] = useState(true);
 
   async function onCreate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -43,18 +44,29 @@ export function AdminInvoiceOps({
       return;
     }
     form.reset();
+    setShowCreate(false);
     router.refresh();
   }
 
   return (
     <section className="mt-10 space-y-6">
-      <div>
-        <h2 className="font-medium">Admin reports</h2>
-        <p className="mt-2 max-w-2xl text-sm text-[#8b9aab]">
-          File a report in a field user’s name when they cannot. You fill it here, then print it on PDFs. They do not
-          send it for review. Delete if you created it by mistake. Once printed, it shows on their Past jobs.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-medium">Admin reports</h2>
+          <p className="mt-2 max-w-2xl text-sm text-[#8b9aab]">
+            File a report in a field user’s name when they cannot. You fill it here, then print it on PDFs. They do not
+            send it for review. Delete if you created it by mistake. Once printed, it shows on their Past jobs.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="shrink-0 rounded-lg border border-[#243041] px-3 py-2 text-sm"
+          onClick={() => setShowCreate((value) => !value)}
+        >
+          {showCreate ? "Hide create form" : "Show create form"}
+        </button>
       </div>
+      {showCreate ? (
       <form onSubmit={onCreate} className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
         <label className="text-sm">
           Field user
@@ -103,6 +115,7 @@ export function AdminInvoiceOps({
           {pending ? "Creating…" : "Create admin report"}
         </button>
       </form>
+      ) : null}
       {invoices.length === 0 ? (
         <p className="text-sm text-[#8b9aab]">No admin-filed reports waiting to print.</p>
       ) : (

@@ -8,6 +8,7 @@ export function CreatePersonForm() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [showCreate, setShowCreate] = useState(true);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -28,16 +29,30 @@ export function CreatePersonForm() {
       return;
     }
     form.reset();
+    setShowCreate(false);
     router.refresh();
   }
 
   return (
-    <form onSubmit={onSubmit} className="mt-6 grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
-      <h2 className="md:col-span-2 font-medium">Create account</h2>
-      <p className="md:col-span-2 text-sm text-[#8b9aab]">
-        Field accounts log in on the phone. Admin accounts log in here. Give them a first password of at least 8
-        characters.
-      </p>
+    <div className="mt-6 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-medium">Create account</h2>
+          <p className="mt-1 max-w-2xl text-sm text-[#8b9aab]">
+            Field accounts log in on the phone. Admin accounts log in here. Give them a first password of at least 8
+            characters.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="shrink-0 rounded-lg border border-[#243041] px-3 py-2 text-sm"
+          onClick={() => setShowCreate((value) => !value)}
+        >
+          {showCreate ? "Hide create form" : "Show create form"}
+        </button>
+      </div>
+      {showCreate ? (
+    <form onSubmit={onSubmit} className="grid gap-3 rounded-xl border border-[#243041] bg-[#151c24] p-5 md:grid-cols-2">
       <label className="text-sm">
         Full name
         <input name="fullName" required className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2" />
@@ -70,5 +85,7 @@ export function CreatePersonForm() {
         {pending ? "Creating…" : "Create account"}
       </button>
     </form>
+      ) : null}
+    </div>
   );
 }
