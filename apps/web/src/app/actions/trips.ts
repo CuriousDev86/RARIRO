@@ -115,6 +115,102 @@ type TripCrewForm = {
   leadPassengerId?: string;
 };
 
+type CrewProfile = {
+  id: string;
+  account_role: string;
+  full_name: string;
+  personal_vehicle_label: string | null;
+  personal_vehicle_registration: string | null;
+};
+
+function parseCrewIds(form: TripCrewForm): { ok: true; crewIds: string[] } | { ok: false; error: string } {
+  const crewIds = [form.rearDriverId, form.rearPassengerId];
+  if (form.carCount === 2) {
+    if (!form.leadDriverId || !form.leadPassengerId) {
+      return { ok: false, error: "Pick a driver and a passenger for the lead car." };
+    }
+    crewIds.push(form.leadDriverId, form.leadPassengerId);
+  }
+  if (crewIds.some((id) => !id)) {
+    return { ok: false, error: "Pick a driver and a passenger for each car." };
+  }
+  if (new Set(crewIds).size !== crewIds.length) {
+    return { ok: false, error: "Each person can only sit in one seat on this trip." };
+  }
+  return { ok: true, crewIds };
+}
+
+async function loadFieldCrew(
+  supabase: Awaited<ReturnType<typeof requireAdmin>>["supabase"],
+  crewIds: string[],
+): Promise<{ ok: true; people: CrewProfile[] } | { ok: false; error: string }> {
+  const { data: people } = await supabase
+    .from("profiles")
+    .select("id, account_role, full_name, personal_vehicle_label, personal_vehicle_registration")
+    .in("id", crewIds);
+  if ((people ?? []).length !== crewIds.length) {
+    return { ok: false, error: "One of the selected people was not found." };
+  }
+  if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
+    return { ok: false, error: "Only field users can be put on a trip." };
+  }
+  return { ok: true, people: people as CrewProfile[] };
+}
+
+async function insertCarsAndSeats(
+  supabase: Awaited<ReturnType<typeof requireAdmin>>["supabase"],
+  tripId: string,
+  form: TripCrewForm,
+  crewIds: string[],
+  people: CrewProfile[],
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const byId = Object.fromEntries(people.map((p) => [p.id, p]));
+  const caption = (userId: string) => {
+    const p = byId[userId];
+    if (!p) return "Car";
+    const vehicle = [p.personal_vehicle_label, p.personal_vehicle_registration].filter(Boolean).join(" · ");
+    return vehicle ? `${p.full_name} — ${vehicle}` : p.full_name;
+  };
+  const abort = async (message: string) => {
+    await hardDeleteTrip(tripId);
+    return { ok: false as const, error: message };
+  };
+  const rows = defaultCarPosition(form.carCount).map((position) => ({
+    trip_id: tripId,
+    position,
+    vehicle_label: position === CarPosition.Lead ? caption(form.leadDriverId!) : caption(form.rearDriverId),
+  }));
+  const { data: cars, error: carError } = await supabase.from("trip_cars").insert(rows).select("id, position");
+  if (carError || !cars) return abort(carError?.message ?? "Could not save cars.");
+  const rear = cars.find((c) => c.position === CarPosition.Rear);
+  const lead = cars.find((c) => c.position === CarPosition.Lead);
+  const seats: { carId: string; userId: string; tripRole: "driver" | "passenger" }[] = [];
+  if (rear) {
+    seats.push(
+      { carId: rear.id, userId: form.rearDriverId, tripRole: "driver" },
+      { carId: rear.id, userId: form.rearPassengerId, tripRole: "passenger" },
+    );
+  }
+  if (lead && form.leadDriverId && form.leadPassengerId) {
+    seats.push(
+      { carId: lead.id, userId: form.leadDriverId, tripRole: "driver" },
+      { carId: lead.id, userId: form.leadPassengerId, tripRole: "passenger" },
+    );
+  }
+  if (seats.length !== crewIds.length) return abort("Could not build the full crew. The trip was not saved.");
+  const { error: seatError } = await supabase.from("assignments").insert(
+    seats.map((seat) => ({
+      trip_id: tripId,
+      car_id: seat.carId,
+      user_id: seat.userId,
+      trip_role: seat.tripRole,
+      status: AssignmentStatus.PendingAccept,
+    })),
+  );
+  if (seatError) return abort(seatError.message);
+  return { ok: true };
+}
+
 export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { ok: false; error: string }> {
   let createdTripId: string | undefined;
   let createdShiftId: string | undefined;
@@ -136,38 +232,10 @@ export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { o
     }
     createdShiftId = shift.id;
 
-    const crewIds = [form.rearDriverId, form.rearPassengerId];
-    if (form.carCount === 2) {
-      if (!form.leadDriverId || !form.leadPassengerId) {
-        return { ok: false, error: "Pick a driver and a passenger for the lead car." };
-      }
-      crewIds.push(form.leadDriverId, form.leadPassengerId);
-    }
-    if (crewIds.some((id) => !id)) {
-      return { ok: false, error: "Pick a driver and a passenger for each car." };
-    }
-    if (new Set(crewIds).size !== crewIds.length) {
-      return { ok: false, error: "Each person can only sit in one seat on this trip." };
-    }
-
-    const { data: people } = await supabase
-      .from("profiles")
-      .select("id, account_role, full_name, personal_vehicle_label, personal_vehicle_registration")
-      .in("id", crewIds);
-    if ((people ?? []).length !== crewIds.length) {
-      return { ok: false, error: "One of the selected people was not found." };
-    }
-    if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
-      return { ok: false, error: "Only field users can be put on a trip." };
-    }
-
-    const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
-    const caption = (userId: string) => {
-      const p = byId[userId];
-      if (!p) return "Car";
-      const vehicle = [p.personal_vehicle_label, p.personal_vehicle_registration].filter(Boolean).join(" · ");
-      return vehicle ? `${p.full_name} — ${vehicle}` : p.full_name;
-    };
+    const parsed = parseCrewIds(form);
+    if (!parsed.ok) return parsed;
+    const crew = await loadFieldCrew(supabase, parsed.crewIds);
+    if (!crew.ok) return crew;
 
     let { data: trip, error } = await supabase
       .from("trips")
@@ -218,48 +286,8 @@ export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { o
     }
     createdTripId = trip.id;
 
-    const abort = async (message: string) => {
-      await hardDeleteTrip(trip.id);
-      return { ok: false as const, error: message };
-    };
-
-    const rows = defaultCarPosition(form.carCount).map((position) => ({
-      trip_id: trip.id,
-      position,
-      vehicle_label:
-        position === CarPosition.Lead ? caption(form.leadDriverId!) : caption(form.rearDriverId),
-    }));
-    const { data: cars, error: carError } = await supabase.from("trip_cars").insert(rows).select("id, position");
-    if (carError || !cars) return abort(carError?.message ?? "Could not save cars.");
-
-    const rear = cars.find((c) => c.position === CarPosition.Rear);
-    const lead = cars.find((c) => c.position === CarPosition.Lead);
-    const seats: { carId: string; userId: string; tripRole: "driver" | "passenger" }[] = [];
-    if (rear) {
-      seats.push(
-        { carId: rear.id, userId: form.rearDriverId, tripRole: "driver" },
-        { carId: rear.id, userId: form.rearPassengerId, tripRole: "passenger" },
-      );
-    }
-    if (lead && form.leadDriverId && form.leadPassengerId) {
-      seats.push(
-        { carId: lead.id, userId: form.leadDriverId, tripRole: "driver" },
-        { carId: lead.id, userId: form.leadPassengerId, tripRole: "passenger" },
-      );
-    }
-    if (seats.length !== crewIds.length) {
-      return abort("Could not build the full crew. The trip was not saved.");
-    }
-    const { error: seatError } = await supabase.from("assignments").insert(
-      seats.map((seat) => ({
-        trip_id: trip.id,
-        car_id: seat.carId,
-        user_id: seat.userId,
-        trip_role: seat.tripRole,
-        status: AssignmentStatus.PendingAccept,
-      })),
-    );
-    if (seatError) return abort(seatError.message);
+    const seated = await insertCarsAndSeats(supabase, trip.id, form, parsed.crewIds, crew.people);
+    if (!seated.ok) return seated;
     return { ok: true };
   } catch (e) {
     if (createdTripId) {
@@ -298,37 +326,10 @@ export async function createNextLeg(
     const leg = nextShiftLeg(existing);
     await purgeIncompleteTripAt(reference, leg);
 
-    const crewIds = [form.rearDriverId, form.rearPassengerId];
-    if (form.carCount === 2) {
-      if (!form.leadDriverId || !form.leadPassengerId) {
-        return { ok: false, error: "Pick a driver and a passenger for the lead car." };
-      }
-      crewIds.push(form.leadDriverId, form.leadPassengerId);
-    }
-    if (crewIds.some((id) => !id)) {
-      return { ok: false, error: "Pick a driver and a passenger for each car." };
-    }
-    if (new Set(crewIds).size !== crewIds.length) {
-      return { ok: false, error: "Each person can only sit in one seat on this trip." };
-    }
-
-    const { data: people } = await supabase
-      .from("profiles")
-      .select("id, account_role, full_name, personal_vehicle_label, personal_vehicle_registration")
-      .in("id", crewIds);
-    if ((people ?? []).length !== crewIds.length) {
-      return { ok: false, error: "One of the selected people was not found." };
-    }
-    if ((people ?? []).some((p) => p.account_role !== AccountRole.Field)) {
-      return { ok: false, error: "Only field users can be put on a trip." };
-    }
-    const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
-    const caption = (userId: string) => {
-      const p = byId[userId];
-      if (!p) return "Car";
-      const vehicle = [p.personal_vehicle_label, p.personal_vehicle_registration].filter(Boolean).join(" · ");
-      return vehicle ? `${p.full_name} — ${vehicle}` : p.full_name;
-    };
+    const parsed = parseCrewIds(form);
+    if (!parsed.ok) return parsed;
+    const crew = await loadFieldCrew(supabase, parsed.crewIds);
+    if (!crew.ok) return crew;
 
     const { data: trip, error } = await supabase
       .from("trips")
@@ -350,45 +351,8 @@ export async function createNextLeg(
       return { ok: false, error: error?.message ?? "Could not add this leg." };
     }
     createdTripId = trip.id;
-    const abort = async (message: string) => {
-      await hardDeleteTrip(trip.id);
-      return { ok: false as const, error: message };
-    };
-
-    const rows = defaultCarPosition(form.carCount).map((position) => ({
-      trip_id: trip.id,
-      position,
-      vehicle_label: position === CarPosition.Lead ? caption(form.leadDriverId!) : caption(form.rearDriverId),
-    }));
-    const { data: cars, error: carError } = await supabase.from("trip_cars").insert(rows).select("id, position");
-    if (carError || !cars) return abort(carError?.message ?? "Could not save cars.");
-
-    const rear = cars.find((c) => c.position === CarPosition.Rear);
-    const lead = cars.find((c) => c.position === CarPosition.Lead);
-    const seats: { carId: string; userId: string; tripRole: "driver" | "passenger" }[] = [];
-    if (rear) {
-      seats.push(
-        { carId: rear.id, userId: form.rearDriverId, tripRole: "driver" },
-        { carId: rear.id, userId: form.rearPassengerId, tripRole: "passenger" },
-      );
-    }
-    if (lead && form.leadDriverId && form.leadPassengerId) {
-      seats.push(
-        { carId: lead.id, userId: form.leadDriverId, tripRole: "driver" },
-        { carId: lead.id, userId: form.leadPassengerId, tripRole: "passenger" },
-      );
-    }
-    if (seats.length !== crewIds.length) return abort("Could not build the full crew. The leg was not saved.");
-    const { error: seatError } = await supabase.from("assignments").insert(
-      seats.map((seat) => ({
-        trip_id: trip.id,
-        car_id: seat.carId,
-        user_id: seat.userId,
-        trip_role: seat.tripRole,
-        status: AssignmentStatus.PendingAccept,
-      })),
-    );
-    if (seatError) return abort(seatError.message);
+    const seated = await insertCarsAndSeats(supabase, trip.id, form, parsed.crewIds, crew.people);
+    if (!seated.ok) return seated;
     return { ok: true };
   } catch (e) {
     if (createdTripId) {

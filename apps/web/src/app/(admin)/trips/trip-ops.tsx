@@ -47,6 +47,49 @@ function DriverDetails({ person }: { person: PersonRow | undefined }) {
   );
 }
 
+function FieldSeatSelect({
+  name,
+  label,
+  people,
+  required,
+  value,
+  onChange,
+  defaultValue,
+  showDriverDetails,
+}: {
+  name: string;
+  label: string;
+  people: PersonRow[];
+  required?: boolean;
+  value?: string;
+  onChange?: (id: string) => void;
+  defaultValue?: string;
+  showDriverDetails?: boolean;
+}) {
+  const placeholder = label.toLowerCase().includes("passenger") ? "Select passenger…" : "Select driver…";
+  return (
+    <label className="text-sm">
+      {label}
+      <select
+        name={name}
+        required={required}
+        className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
+        {...(onChange
+          ? { value: value ?? "", onChange: (e: React.ChangeEvent<HTMLSelectElement>) => onChange(e.target.value) }
+          : { defaultValue: defaultValue ?? "" })}
+      >
+        <option value="">{placeholder}</option>
+        {people.map((u) => (
+          <option key={u.id} value={u.id}>
+            {u.full_name}
+          </option>
+        ))}
+      </select>
+      {showDriverDetails ? <DriverDetails person={personById(people, value ?? "")} /> : null}
+    </label>
+  );
+}
+
 function TripCard({
   trip,
   fieldOptions,
@@ -232,9 +275,9 @@ export function TripOps({
   const [rearDriverId, setRearDriverId] = useState("");
   const [leadDriverId, setLeadDriverId] = useState("");
   const [showClosed, setShowClosed] = useState(false);
-  const [showNewShift, setShowNewShift] = useState(true);
   const shifts = groupByShiftId(trips.map((t) => ({ ...t, shiftId: t.shift_id })));
   const openShifts = shifts.filter((g) => !shiftIsClosed(g.trips)).slice().reverse();
+  const [showNewShift, setShowNewShift] = useState(() => openShifts.length === 0);
   const closedShifts = shifts.filter((g) => shiftIsClosed(g.trips));
 
   const fieldOptions = useMemo(
@@ -338,69 +381,31 @@ export function TripOps({
         {carCount === 2 ? (
           <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
             <p className="md:col-span-2 font-medium">Lead car — pick who is driving this vehicle</p>
-            <label className="text-sm">
-              Lead driver
-              <select
-                name="leadDriverId"
-                required={carCount === 2}
-                value={leadDriverId}
-                onChange={(e) => setLeadDriverId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
-              >
-                <option value="">Select driver…</option>
-                {fieldOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name}
-                  </option>
-                ))}
-              </select>
-              <DriverDetails person={personById(fieldOptions, leadDriverId)} />
-            </label>
-            <label className="text-sm">
-              Lead passenger
-              <select name="leadPassengerId" required={carCount === 2} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
-                <option value="">Select passenger…</option>
-                {fieldOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <FieldSeatSelect
+              name="leadDriverId"
+              label="Lead driver"
+              people={fieldOptions}
+              required={carCount === 2}
+              value={leadDriverId}
+              onChange={setLeadDriverId}
+              showDriverDetails
+            />
+            <FieldSeatSelect name="leadPassengerId" label="Lead passenger" people={fieldOptions} required={carCount === 2} />
           </div>
         ) : null}
 
         <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
           <p className="md:col-span-2 font-medium">Rear car — pick who is driving this vehicle</p>
-          <label className="text-sm">
-            Rear driver
-            <select
-              name="rearDriverId"
-              required
-              value={rearDriverId}
-              onChange={(e) => setRearDriverId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
-            >
-              <option value="">Select driver…</option>
-              {fieldOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name}
-                </option>
-              ))}
-            </select>
-            <DriverDetails person={personById(fieldOptions, rearDriverId)} />
-          </label>
-          <label className="text-sm">
-            Rear passenger
-            <select name="rearPassengerId" required className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
-              <option value="">Select passenger…</option>
-              {fieldOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <FieldSeatSelect
+            name="rearDriverId"
+            label="Rear driver"
+            people={fieldOptions}
+            required
+            value={rearDriverId}
+            onChange={setRearDriverId}
+            showDriverDetails
+          />
+          <FieldSeatSelect name="rearPassengerId" label="Rear passenger" people={fieldOptions} required />
         </div>
         {fieldOptions.length === 0 ? (
           <p className="md:col-span-2 text-sm text-[#c44b3c]">
@@ -477,6 +482,7 @@ function ShiftBoard({
   onError: (message: string | null) => void;
   onRefresh: () => void;
 }) {
+  const [showLegs, setShowLegs] = useState(true);
   const ordered = trips.slice().sort((a, b) => a.leg - b.leg);
   const shiftId = ordered[0]?.shift_id;
   const open = !shiftIsClosed(ordered);
@@ -498,22 +504,41 @@ function ShiftBoard({
             {ordered.length === 1 ? "One leg so far." : `${ordered.length} legs.`} Each has its own reference. Crew can
             change between legs.
           </p>
+          {!showLegs ? (
+            <p className="mt-2 text-sm text-[#8b9aab]">
+              {ordered
+                .map((t) => `${formatJobDate(t.job_date)} · Leg ${t.leg} · ${t.reference}`)
+                .join(" · ")}
+            </p>
+          ) : null}
         </div>
-        {open && shiftId && canCloseShift.ok ? (
-          <button
-            type="button"
-            className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
-            onClick={async () => {
-              const result = await closeShift(shiftId);
-              if (!result.ok) onError(result.error);
-              else onRefresh();
-            }}
-          >
-            Close shift
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {ordered.length > 0 ? (
+            <button
+              type="button"
+              className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
+              onClick={() => setShowLegs((value) => !value)}
+            >
+              {showLegs ? "Hide legs" : `Show legs (${ordered.length})`}
+            </button>
+          ) : null}
+          {open && shiftId && canCloseShift.ok ? (
+            <button
+              type="button"
+              className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
+              onClick={async () => {
+                const result = await closeShift(shiftId);
+                if (!result.ok) onError(result.error);
+                else onRefresh();
+              }}
+            >
+              Close shift
+            </button>
+          ) : null}
+        </div>
       </div>
-      {ordered.map((trip, index) => {
+      {showLegs
+        ? ordered.map((trip, index) => {
         const prev = index > 0 ? ordered[index - 1] : null;
         const continues = prev
           ? continuingUserIds(
@@ -535,8 +560,9 @@ function ShiftBoard({
             onRefresh={onRefresh}
           />
         );
-      })}
-      {open && shiftId ? (
+      })
+        : null}
+      {showLegs && open && shiftId ? (
         <NextLegForm
           shiftId={shiftId}
           nextLeg={nextShiftLeg(ordered)}
@@ -649,66 +675,40 @@ function NextLegForm({
       {carCount === 2 ? (
         <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
           <p className="md:col-span-2 font-medium">Lead car</p>
-          <label className="text-sm">
-            Lead driver
-            <select
-              name="leadDriverId"
-              required
-              value={leadDriverId}
-              onChange={(e) => setLeadDriverId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
-            >
-              <option value="">Select driver…</option>
-              {fieldOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-sm">
-            Lead passenger
-            <select name="leadPassengerId" required defaultValue={prevLeadPassenger} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
-              <option value="">Select passenger…</option>
-              {fieldOptions.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <FieldSeatSelect
+            name="leadDriverId"
+            label="Lead driver"
+            people={fieldOptions}
+            required
+            value={leadDriverId}
+            onChange={setLeadDriverId}
+          />
+          <FieldSeatSelect
+            name="leadPassengerId"
+            label="Lead passenger"
+            people={fieldOptions}
+            required
+            defaultValue={prevLeadPassenger}
+          />
         </div>
       ) : null}
       <div className="md:col-span-2 grid gap-3 rounded-lg border border-[#243041] p-3 md:grid-cols-2">
         <p className="md:col-span-2 font-medium">Rear car</p>
-        <label className="text-sm">
-          Rear driver
-          <select
-            name="rearDriverId"
-            required
-            value={rearDriverId}
-            onChange={(e) => setRearDriverId(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2"
-          >
-            <option value="">Select driver…</option>
-            {fieldOptions.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.full_name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          Rear passenger
-          <select name="rearPassengerId" required defaultValue={prevRearPassenger} className="mt-1 w-full rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2">
-            <option value="">Select passenger…</option>
-            {fieldOptions.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.full_name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <FieldSeatSelect
+          name="rearDriverId"
+          label="Rear driver"
+          people={fieldOptions}
+          required
+          value={rearDriverId}
+          onChange={setRearDriverId}
+        />
+        <FieldSeatSelect
+          name="rearPassengerId"
+          label="Rear passenger"
+          people={fieldOptions}
+          required
+          defaultValue={prevRearPassenger}
+        />
       </div>
       <div className="md:col-span-2 flex flex-wrap gap-2">
         <button type="submit" disabled={pending} className="rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white disabled:opacity-60">

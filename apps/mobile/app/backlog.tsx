@@ -1,4 +1,11 @@
-import { AssignmentStatus, InvoiceStatus, compareJobThenLeg, formatJobDate } from "@rariro/domain";
+import {
+  AccountRole,
+  AssignmentStatus,
+  InvoiceStatus,
+  canDismissBacklogInvoice,
+  compareJobThenLeg,
+  formatJobDate,
+} from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -76,7 +83,7 @@ export default function BacklogScreen() {
     }, [load]),
   );
 
-  function dismiss(invoiceId: string) {
+  function dismiss(item: Item) {
     Alert.alert(
       "Dismiss this report?",
       "You will not finish it from backlog. Later you will have to create a custom invoice if you still need to bill this job.",
@@ -87,10 +94,24 @@ export default function BacklogScreen() {
           style: "destructive",
           onPress: () => {
             void (async () => {
+              const { data: session } = await supabase.auth.getSession();
+              const uid = session.session?.user.id;
+              if (
+                !uid ||
+                !canDismissBacklogInvoice({
+                  actor: { id: uid, accountRole: AccountRole.Field },
+                  invoice: { ownerId: uid, status: item.status as InvoiceStatus },
+                  assignmentStatus: item.assignmentStatus,
+                  dismissed: false,
+                })
+              ) {
+                setError("This report cannot be dismissed.");
+                return;
+              }
               const { error: dError } = await supabase
                 .from("invoices")
                 .update({ backlog_dismissed_at: new Date().toISOString() })
-                .eq("id", invoiceId);
+                .eq("id", item.invoiceId);
               if (dError) setError(dError.message);
               else await load();
             })();
@@ -140,7 +161,7 @@ export default function BacklogScreen() {
               <Text style={ui.buttonText}>Open report</Text>
             </Pressable>
           </Link>
-          <Pressable style={ui.secondary} onPress={() => dismiss(item.invoiceId)}>
+          <Pressable style={ui.secondary} onPress={() => dismiss(item)}>
             <Text style={ui.secondaryText}>Dismiss</Text>
           </Pressable>
         </View>

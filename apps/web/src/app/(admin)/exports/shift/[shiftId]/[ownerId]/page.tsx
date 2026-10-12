@@ -110,7 +110,6 @@ export default async function ShiftInvoicePrintPage({
     <div className="invoice-sheet mx-auto max-w-2xl bg-white px-6 py-8 text-black">
       <PrintActions shiftId={shiftId} ownerId={ownerId} ready={ready} fileTitle={label} />
       {error ? <p className="text-sm text-red-700">{error}</p> : null}
-      <div id="invoice-print-root">
       <p className="text-xs tracking-[0.2em] text-[#c44b3c]">RARIRO OPS</p>
       <h1 className="mt-2 text-2xl font-semibold">Shift invoice</h1>
       <p className="mt-1 text-sm text-neutral-700">{label}</p>
@@ -181,7 +180,6 @@ export default async function ShiftInvoicePrintPage({
           />
         </section>
       ))}
-      </div>
     </div>
   );
 }

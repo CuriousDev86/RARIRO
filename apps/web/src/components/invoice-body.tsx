@@ -30,23 +30,6 @@ function pounds(amount: number): string {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(amount);
 }
 
-export function invoiceJourneyTotals(
-  events: InvoiceEventView[],
-  includeHomeBase = true,
-  firstMovement = true,
-) {
-  const visible = pickVisibleTransitEvents(
-    events,
-    includeHomeBase,
-    { firstMovement },
-    (e) => Boolean(e.occurred_at) || e.odometer != null,
-  );
-  return {
-    miles: milesFromEvents(visible.map((e) => ({ odometer: e.odometer }))),
-    km: kmFromEvents(visible.map((e) => ({ odometer: e.odometer }))),
-  };
-}
-
 export function InvoiceBody({
   events,
   expenses,
