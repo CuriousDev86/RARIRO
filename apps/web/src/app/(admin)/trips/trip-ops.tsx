@@ -291,11 +291,11 @@ export function TripOps({
 
   return (
     <div className="mt-6 space-y-8">
-      <section className="sticky top-0 z-20 space-y-3 border-b border-[#243041] bg-[#0c1117] py-4">
+      <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-medium">New shift — Leg 1</h2>
-            <p className="mt-1 text-sm text-[#8b9aab]">Stays at the top. Hide it when you are working through open shifts.</p>
+            <p className="mt-1 text-sm text-[#8b9aab]">Hide it when you are working through open shifts.</p>
           </div>
           <button
             type="button"

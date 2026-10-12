@@ -42,7 +42,9 @@ import {
   sortEventsForLeg,
   pickVisibleTransitEvents,
   applyJourneyCopy,
+  kmFromEvents,
   milesFromEvents,
+  milesToKm,
   personDutyTotals,
   timePay,
   transitEventsForLeg,
@@ -485,8 +487,9 @@ describe("hours", () => {
     expect(timePay(9.08, null)).toBeNull();
   });
 
-  it("counts miles from first to last odometer reading", () => {
+  it("counts miles from first to last odometer reading, and km only for export", () => {
     expect(milesFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(156);
+    expect(kmFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(milesToKm(156));
     expect(milesFromEvents([{ odometer: 10 }])).toBe(null);
   });
 

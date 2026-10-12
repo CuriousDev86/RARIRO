@@ -21,13 +21,40 @@ body {
 }
 
 @media print {
+  @page {
+    size: A4;
+    margin: 14mm 16mm;
+  }
+
   html,
   body {
     background: #fff !important;
     color: #111 !important;
   }
 
-  header {
+  body {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .admin-top {
     display: none !important;
+  }
+
+  .admin-shell {
+    min-height: 0 !important;
+    background: #fff !important;
+  }
+
+  .admin-main {
+    padding: 0 !important;
+  }
+
+  .invoice-sheet {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #111 !important;
   }
 }

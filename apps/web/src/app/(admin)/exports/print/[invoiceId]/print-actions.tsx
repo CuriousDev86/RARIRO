@@ -1,6 +1,7 @@
 "use client";
 
 import { markInvoiceExported, markShiftPersonExported } from "@/app/actions/invoices";
+import { printInvoicePdf } from "@/lib/save-invoice-pdf";
 import { useState } from "react";
 
 export function PrintActions({
@@ -8,11 +9,13 @@ export function PrintActions({
   shiftId,
   ownerId,
   ready = true,
+  fileTitle,
 }: {
   invoiceId?: string;
   shiftId?: string;
   ownerId?: string;
   ready?: boolean;
+  fileTitle?: string;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -23,9 +26,7 @@ export function PrintActions({
       <p className="mb-3 text-sm text-[#8b9aab]">
         {shift && !ready
           ? "This is a preview. Accept remaining legs, or retract this person from later legs if they dropped out, then print the shift invoice."
-          : shift
-            ? "Print or save from the browser dialog. That marks every accepted report on this shift as exported."
-            : "Print or save from the browser dialog. That marks the report exported. Back to PDFs leaves it unexported."}
+          : "Opens Print. Choose Save as PDF — the file name is the invoice title. That marks the report exported. Use Safari or Chrome, not the Cursor preview."}
       </p>
       {error ? <p className="mb-3 text-sm text-[#c44b3c]">{error}</p> : null}
       <div className="flex gap-3">
@@ -37,21 +38,27 @@ export function PrintActions({
             void (async () => {
               setError(null);
               setBusy(true);
-              const result = shift
-                ? await markShiftPersonExported(shiftId as string, ownerId as string)
-                : await markInvoiceExported(invoiceId as string);
-              setBusy(false);
-              if (!result.ok) {
-                setError(result.error);
-                return;
+              const title = fileTitle?.trim() || "invoice";
+              try {
+                const result = shift
+                  ? await markShiftPersonExported(shiftId as string, ownerId as string)
+                  : await markInvoiceExported(invoiceId as string);
+                if (!result.ok) {
+                  setError(result.error);
+                  return;
+                }
+                printInvoicePdf(title);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Could not save the PDF.");
+              } finally {
+                setBusy(false);
               }
-              window.print();
             })();
           }}
         >
-          {busy ? "Exporting…" : "Print / save PDF"}
+          {busy ? "Preparing…" : "Print / save PDF"}
         </button>
-        <a href="/exports" className="rounded-lg border border-[#243041] px-4 py-2 text-sm">
+        <a href="/exports" className="rounded-lg border border-[#243041] px-3 py-2 text-sm">
           Back to PDFs
         </a>
       </div>

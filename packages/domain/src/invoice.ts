@@ -472,7 +472,7 @@ export function hoursFromEvents(events: Pick<InvoiceEvent, "occurredAt">[]): num
   return Math.round(hours * 100) / 100;
 }
 
-/** Journey miles from first to last odometer reading in event order. */
+/** Journey miles from first to last odometer reading (vehicle miles). */
 export function milesFromEvents(events: Pick<InvoiceEvent, "odometer">[]): number | null {
   const readings = events
     .map((e) => e.odometer)
@@ -481,6 +481,18 @@ export function milesFromEvents(events: Pick<InvoiceEvent, "odometer">[]): numbe
   const miles = readings[readings.length - 1] - readings[0];
   if (miles < 0) return null;
   return Math.round(miles * 100) / 100;
+}
+
+/** Printed/exported invoices convert those miles to kilometres. */
+export const MILES_TO_KM = 1.609344;
+
+export function milesToKm(miles: number): number {
+  return Math.round(miles * MILES_TO_KM * 100) / 100;
+}
+
+export function kmFromEvents(events: Pick<InvoiceEvent, "odometer">[]): number | null {
+  const miles = milesFromEvents(events);
+  return miles == null ? null : milesToKm(miles);
 }
 
 /** Time pay = hours × hourly rate. Missing hours or rate means no time pay. */

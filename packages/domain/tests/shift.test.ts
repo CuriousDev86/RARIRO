@@ -342,6 +342,64 @@ describe("car transit layout", () => {
     ).toEqual({ firstMovement: true, includeHomeBase: true });
   });
 
+  it("keeps stay-out when the same pair swaps rear for lead on the next leg", () => {
+    const assignments = [
+      seat("t1", "rear1", "dana"),
+      seat("t1", "rear1", "alex"),
+      seat("t2", "lead2", "dana"),
+      seat("t2", "lead2", "alex"),
+    ];
+    expect(
+      carTransitLayout({
+        tripId: "t1",
+        userId: "dana",
+        carPosition: CarPosition.Rear,
+        shiftTrips: trips.slice(0, 2),
+        tripCars: cars.slice(0, 4),
+        assignments,
+      }),
+    ).toEqual({ firstMovement: true, includeHomeBase: false });
+    expect(
+      carTransitLayout({
+        tripId: "t2",
+        userId: "alex",
+        carPosition: CarPosition.Lead,
+        shiftTrips: trips.slice(0, 2),
+        tripCars: cars.slice(0, 4),
+        assignments,
+      }),
+    ).toEqual({ firstMovement: false, includeHomeBase: true });
+  });
+
+  it("keeps stay-out when the same pair swaps lead for rear on the next leg", () => {
+    const assignments = [
+      seat("t1", "lead1", "lee"),
+      seat("t1", "lead1", "sam"),
+      seat("t2", "rear2", "lee"),
+      seat("t2", "rear2", "sam"),
+    ];
+    expect(
+      carTransitLayout({
+        tripId: "t1",
+        userId: "lee",
+        carPosition: CarPosition.Lead,
+        shiftTrips: trips.slice(0, 2),
+        tripCars: cars.slice(0, 4),
+        assignments,
+      }),
+    ).toEqual({ firstMovement: true, includeHomeBase: false });
+    expect(
+      carTransitLayout({
+        tripId: "t2",
+        userId: "sam",
+        carPosition: CarPosition.Rear,
+        shiftTrips: trips.slice(0, 2),
+        tripCars: cars.slice(0, 4),
+        assignments,
+      }),
+    ).toEqual({ firstMovement: false, includeHomeBase: true });
+  });
+
   it("lets lead stay out while rear returns to base on the same shift", () => {
     const assignments = [
       seat("t1", "lead1", "lee"),

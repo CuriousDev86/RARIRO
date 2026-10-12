@@ -6,7 +6,8 @@
   "scripts": {
     "start": "expo start",
     "ios": "expo start --ios",
-    "android": "expo start --android"
+    "android": "expo start --android",
+    "eas-build-pre-install": "cd ../.. && npm install"
   },
   "dependencies": {
     "@rariro/domain": "*",

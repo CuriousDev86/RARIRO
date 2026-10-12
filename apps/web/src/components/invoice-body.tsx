@@ -1,4 +1,4 @@
-import { hoursFromEvents, milesFromEvents, pickVisibleTransitEvents, timePay } from "@rariro/domain";
+import { hoursFromEvents, kmFromEvents, milesFromEvents, pickVisibleTransitEvents, timePay } from "@rariro/domain";
 
 export type InvoiceEventView = {
   label: string;
@@ -30,6 +30,23 @@ function pounds(amount: number): string {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(amount);
 }
 
+export function invoiceJourneyTotals(
+  events: InvoiceEventView[],
+  includeHomeBase = true,
+  firstMovement = true,
+) {
+  const visible = pickVisibleTransitEvents(
+    events,
+    includeHomeBase,
+    { firstMovement },
+    (e) => Boolean(e.occurred_at) || e.odometer != null,
+  );
+  return {
+    miles: milesFromEvents(visible.map((e) => ({ odometer: e.odometer }))),
+    km: kmFromEvents(visible.map((e) => ({ odometer: e.odometer }))),
+  };
+}
+
 export function InvoiceBody({
   events,
   expenses,
@@ -55,12 +72,20 @@ export function InvoiceBody({
   );
   const hours = hoursFromEvents(visible.map((e) => ({ occurredAt: e.occurred_at })));
   const miles = milesFromEvents(visible.map((e) => ({ odometer: e.odometer })));
+  const km = kmFromEvents(visible.map((e) => ({ odometer: e.odometer })));
   const rate = hourlyRate == null || hourlyRate === undefined ? null : Number(hourlyRate);
   const pay = timePay(hours, Number.isFinite(rate as number) ? rate : null);
   const expenseTotal = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const print = variant === "print";
   const box = print ? "border border-black/20 px-3 py-2" : "rounded-lg border border-[#243041] px-3 py-2";
   const muted = print ? "text-neutral-600" : "text-[#8b9aab]";
+  const distanceLine = print
+    ? miles != null
+      ? `Miles ${miles} · Km ${km}`
+      : null
+    : miles != null
+      ? `Miles ${miles}`
+      : null;
 
   return (
     <div className={`mt-4 space-y-4 text-sm ${print ? "text-black" : ""}`}>
@@ -76,11 +101,11 @@ export function InvoiceBody({
           </li>
         ))}
       </ul>
-      {hours != null || miles != null || hourlyRate != null ? (
+      {hours != null || distanceLine != null || hourlyRate != null ? (
         <p className={muted}>
           {[
             hours != null ? `Hours ${hours}` : null,
-            miles != null ? `Miles ${miles}` : null,
+            distanceLine,
             rate != null && Number.isFinite(rate) ? `Rate ${pounds(rate)}/hr` : hours != null ? "No hourly rate on file" : null,
             pay != null ? `Time pay ${pounds(pay)}` : null,
           ]

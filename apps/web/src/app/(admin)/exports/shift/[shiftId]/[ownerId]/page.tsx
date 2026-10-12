@@ -5,6 +5,7 @@ import {
   hoursFromEvents,
   pickVisibleTransitEvents,
   milesFromEvents,
+  milesToKm,
   personDutyTotals,
   shiftLabel,
   sumNullable,
@@ -13,7 +14,33 @@ import {
 import { getShiftPersonInvoices } from "@/app/actions/invoices";
 import { InvoiceBody } from "@/components/invoice-body";
 import { PrintActions } from "../../../print/[invoiceId]/print-actions";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+
+function shiftPdfTitle(invoices: { shift_label: string | null; job_date: string | null; trip_leg: number | null; trip_reference: string | null; owner_name: string }[]) {
+  const owner = invoices[0];
+  if (!owner) return "Shift invoice";
+  const label =
+    owner.shift_label ||
+    shiftLabel(
+      invoices.map((i) => ({
+        jobDate: i.job_date,
+        leg: i.trip_leg || 1,
+        reference: i.trip_reference ?? "",
+      })),
+    );
+  return label;
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ shiftId: string; ownerId: string }>;
+}): Promise<Metadata> {
+  const { shiftId, ownerId } = await params;
+  const { invoices } = await getShiftPersonInvoices(shiftId, ownerId);
+  return { title: shiftPdfTitle(invoices) };
+}
 
 function pounds(amount: number): string {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(amount);
@@ -58,7 +85,14 @@ export default async function ShiftInvoicePrintPage({
     .map((inv) => {
       const { hours, miles } = hoursMiles(inv);
       const expenseTotal = inv.no_expenses ? 0 : inv.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      return { inv, hours, miles, pay: timePay(hours, inv.hourly_rate ?? null), expenseTotal };
+      return {
+        inv,
+        hours,
+        miles,
+        km: miles == null ? null : milesToKm(miles),
+        pay: timePay(hours, inv.hourly_rate ?? null),
+        expenseTotal,
+      };
     });
   const totals = personDutyTotals(
     rows.map((r) => ({
@@ -68,13 +102,15 @@ export default async function ShiftInvoicePrintPage({
       miles: r.miles,
     })),
   )[0];
+  const totalKm = totals?.miles == null ? null : milesToKm(totals.miles);
   const payTotal = sumNullable(rows.map((r) => r.pay));
   const expenseTotal = sumNullable(rows.map((r) => r.expenseTotal)) ?? 0;
 
   return (
-    <div className="mx-auto max-w-2xl bg-white px-6 py-8 text-black">
-      <PrintActions shiftId={shiftId} ownerId={ownerId} ready={ready} />
+    <div className="invoice-sheet mx-auto max-w-2xl bg-white px-6 py-8 text-black">
+      <PrintActions shiftId={shiftId} ownerId={ownerId} ready={ready} fileTitle={label} />
       {error ? <p className="text-sm text-red-700">{error}</p> : null}
+      <div id="invoice-print-root">
       <p className="text-xs tracking-[0.2em] text-[#c44b3c]">RARIRO OPS</p>
       <h1 className="mt-2 text-2xl font-semibold">Shift invoice</h1>
       <p className="mt-1 text-sm text-neutral-700">{label}</p>
@@ -88,6 +124,7 @@ export default async function ShiftInvoicePrintPage({
             <th className="py-2 font-medium">Reference</th>
             <th className="py-2 font-medium">Hours</th>
             <th className="py-2 font-medium">Miles</th>
+            <th className="py-2 font-medium">Km</th>
             <th className="py-2 font-medium">Time pay</th>
           </tr>
         </thead>
@@ -100,6 +137,7 @@ export default async function ShiftInvoicePrintPage({
               <td className="py-2">{r.inv.trip_reference ?? "—"}</td>
               <td className="py-2">{r.hours ?? "—"}</td>
               <td className="py-2">{r.miles ?? "—"}</td>
+              <td className="py-2">{r.km ?? "—"}</td>
               <td className="py-2">{r.pay != null ? pounds(r.pay) : "—"}</td>
             </tr>
           ))}
@@ -109,6 +147,7 @@ export default async function ShiftInvoicePrintPage({
             </td>
             <td className="py-2">{totals?.hours ?? "—"}</td>
             <td className="py-2">{totals?.miles ?? "—"}</td>
+            <td className="py-2">{totalKm ?? "—"}</td>
             <td className="py-2">{payTotal != null ? pounds(payTotal) : "—"}</td>
           </tr>
         </tbody>
@@ -142,6 +181,7 @@ export default async function ShiftInvoicePrintPage({
           />
         </section>
       ))}
+      </div>
     </div>
   );
 }

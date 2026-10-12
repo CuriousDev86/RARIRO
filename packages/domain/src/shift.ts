@@ -146,6 +146,28 @@ function crewOnCarPosition(params: {
   return occupyingCrewIds(seats);
 }
 
+/** Same pair on the neighbour leg, in either lead or rear — swapping cars still stays out. */
+function pairContinuesOnTrip(params: {
+  tripId: string;
+  here: string[];
+  tripCars: { tripId: string; carId: string; position: CarPosition }[];
+  assignments: { tripId: string; carId: string; userId: string; status: AssignmentStatus }[];
+}): boolean {
+  if (params.here.length === 0) return false;
+  return [CarPosition.Lead, CarPosition.Rear].some((position) =>
+    sameOccupyingCrew(
+      params.here,
+      crewOnCarPosition({
+        tripId: params.tripId,
+        position,
+        tripCars: params.tripCars,
+        assignments: params.assignments,
+        committedOnly: true,
+      }),
+    ),
+  );
+}
+
 function neighbourTrip(
   trip: { id: string; shiftId?: string | null; leg: number },
   shiftTrips: { id: string; shiftId?: string | null; leg: number }[],
@@ -164,10 +186,11 @@ function neighbourTrip(
 
 /**
  * Layout for everyone in this car. The pair moves together: same committed
- * pair on the next sequential leg (leg + 1) → both stay out (Finish task).
- * If either partner is missing from that next leg, or that leg is skipped →
- * both reports go back to base. Same committed pair on the previous sequential
- * leg → start at PUP; otherwise on the way. Live and unsent reports use this.
+ * pair on the next sequential leg (leg + 1), lead or rear → both stay out
+ * (Finish task). Swapping lead/rear does not send them home. If either partner
+ * is missing from that next leg, or that leg is skipped → both reports go back
+ * to base. Same committed pair on the previous sequential leg → start at PUP;
+ * otherwise on the way. Live and unsent reports use this.
  */
 export function carTransitLayout(params: {
   tripId: string;
@@ -189,26 +212,24 @@ export function carTransitLayout(params: {
   const next = neighbourTrip(trip, params.shiftTrips, "next");
   const prevIsSequential = Boolean(prev && prev.leg === trip.leg - 1);
   const nextIsSequential = Boolean(next && next.leg === trip.leg + 1);
-  const prevCrew = prevIsSequential
-    ? crewOnCarPosition({
-        tripId: prev!.id,
-        position: params.carPosition,
-        tripCars: params.tripCars,
-        assignments: params.assignments,
-        committedOnly: true,
-      })
-    : [];
-  const nextCrew = nextIsSequential
-    ? crewOnCarPosition({
-        tripId: next!.id,
-        position: params.carPosition,
-        tripCars: params.tripCars,
-        assignments: params.assignments,
-        committedOnly: true,
-      })
-    : [];
+  const fromPrev =
+    prevIsSequential &&
+    pairContinuesOnTrip({
+      tripId: prev!.id,
+      here,
+      tripCars: params.tripCars,
+      assignments: params.assignments,
+    });
+  const ontoNext =
+    nextIsSequential &&
+    pairContinuesOnTrip({
+      tripId: next!.id,
+      here,
+      tripCars: params.tripCars,
+      assignments: params.assignments,
+    });
   return {
-    firstMovement: !prevIsSequential || !sameOccupyingCrew(here, prevCrew),
-    includeHomeBase: !nextIsSequential || !sameOccupyingCrew(here, nextCrew),
+    firstMovement: !fromPrev,
+    includeHomeBase: !ontoNext,
   };
 }
