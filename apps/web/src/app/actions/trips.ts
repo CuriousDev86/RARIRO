@@ -12,6 +12,7 @@ import {
   compareJobThenLeg,
   canAssignUserToTrip,
   canAdminDeleteTrip,
+  canCloseShiftAsHistory,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   canRetractAssignment,
@@ -491,6 +492,44 @@ export async function closeTrip(tripId: string): Promise<{ ok: true } | { ok: fa
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not close trip." };
+  }
+}
+
+export async function closeShift(shiftId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const { data: trips, error: tripError } = await supabase
+      .from("trips")
+      .select("id, status")
+      .eq("shift_id", shiftId);
+    if (tripError) return { ok: false, error: tripError.message };
+    const ids = (trips ?? []).map((t) => t.id);
+    const { data: seats } = ids.length
+      ? await supabase.from("assignments").select("trip_id, status").in("trip_id", ids)
+      : { data: [] as { trip_id: string; status: string }[] };
+    const check = canCloseShiftAsHistory(
+      (trips ?? []).map((t) => ({
+        status: t.status as (typeof TripStatus)[keyof typeof TripStatus],
+        assignments: (seats ?? [])
+          .filter((a) => a.trip_id === t.id)
+          .map((a) => ({ status: a.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus] })),
+      })),
+    );
+    if (!check.ok) return { ok: false, error: check.reason };
+    const openIds = (trips ?? []).filter((t) => t.status !== TripStatus.Closed).map((t) => t.id);
+    if (openIds.length === 0) return { ok: false, error: "This shift is already closed." };
+    const service = createServiceClient();
+    const { error: completeError } = await service
+      .from("assignments")
+      .update({ status: AssignmentStatus.Completed })
+      .in("trip_id", openIds)
+      .in("status", [AssignmentStatus.Live, AssignmentStatus.Accepted]);
+    if (completeError) return { ok: false, error: completeError.message };
+    const { error } = await supabase.from("trips").update({ status: TripStatus.Closed }).in("id", openIds);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not close shift." };
   }
 }
 

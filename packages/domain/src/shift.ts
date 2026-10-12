@@ -6,7 +6,16 @@
  * (`shiftLegReadyToStart` in trip.ts).
  */
 import { Actor, isAdmin } from "./roles";
-import { Assignment, assignmentOccupiesSeat, formatJobDate, TripStatus } from "./trip";
+import {
+  Assignment,
+  AssignmentStatus,
+  assignmentCommittedToSeat,
+  assignmentOccupiesSeat,
+  CarPosition,
+  crewFullyCompleted,
+  formatJobDate,
+  TripStatus,
+} from "./trip";
 
 export type ShiftTrip = {
   id: string;
@@ -38,6 +47,26 @@ export function tripIsLastShiftLeg(
 
 export function shiftIsClosed(trips: Pick<ShiftTrip, "status">[]): boolean {
   return trips.length > 0 && trips.every((t) => t.status === TripStatus.Closed);
+}
+
+/** Every open leg’s occupying crew has completed. Admin can close the whole shift as history. */
+export function canCloseShiftAsHistory(
+  trips: { status: TripStatus; assignments: Pick<Assignment, "status">[] }[],
+): { ok: true } | { ok: false; reason: string } {
+  if (trips.length === 0) {
+    return { ok: false, reason: "This shift has no legs." };
+  }
+  if (trips.every((t) => t.status === TripStatus.Closed)) {
+    return { ok: false, reason: "This shift is already closed." };
+  }
+  const open = trips.filter((t) => t.status !== TripStatus.Closed);
+  if (open.some((t) => !crewFullyCompleted(t.assignments))) {
+    return {
+      ok: false,
+      reason: "Every driver and passenger still on each open leg must complete before the shift can be closed.",
+    };
+  }
+  return { ok: true };
 }
 
 export function continuingUserIds(
@@ -85,4 +114,101 @@ export function shiftLabel(trips: Pick<ShiftTrip, "jobDate" | "leg" | "reference
   const legs = ordered.length === 1 ? `Leg ${first.leg}` : `Legs ${first.leg}–${last.leg}`;
   const ref = first.reference?.trim();
   return ref ? `${dates} · ${legs} · ${ref}` : `${dates} · ${legs}`;
+}
+
+export type CarTransitLayout = {
+  firstMovement: boolean;
+  includeHomeBase: boolean;
+};
+
+export function occupyingCrewIds(seats: { userId: string; status: AssignmentStatus }[]): string[] {
+  return [...new Set(seats.filter((s) => assignmentOccupiesSeat(s.status)).map((s) => s.userId))].sort();
+}
+
+export function sameOccupyingCrew(a: string[], b: string[]): boolean {
+  return a.length > 0 && a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+function crewOnCarPosition(params: {
+  tripId: string;
+  position: CarPosition;
+  tripCars: { tripId: string; carId: string; position: CarPosition }[];
+  assignments: { tripId: string; carId: string; userId: string; status: AssignmentStatus }[];
+  committedOnly?: boolean;
+}): string[] {
+  const carIds = params.tripCars
+    .filter((c) => c.tripId === params.tripId && c.position === params.position)
+    .map((c) => c.carId);
+  const seats = params.assignments.filter((a) => {
+    if (a.tripId !== params.tripId || !carIds.includes(a.carId)) return false;
+    return params.committedOnly ? assignmentCommittedToSeat(a.status) : assignmentOccupiesSeat(a.status);
+  });
+  return occupyingCrewIds(seats);
+}
+
+function neighbourTrip(
+  trip: { id: string; shiftId?: string | null; leg: number },
+  shiftTrips: { id: string; shiftId?: string | null; leg: number }[],
+  direction: "prev" | "next",
+) {
+  if (!trip.shiftId) return null;
+  const neighbours = shiftTrips.filter(
+    (t) => t.shiftId === trip.shiftId && t.id !== trip.id && (direction === "next" ? t.leg > trip.leg : t.leg < trip.leg),
+  );
+  if (neighbours.length === 0) return null;
+  return neighbours.reduce((best, t) => {
+    if (direction === "next") return t.leg < best.leg ? t : best;
+    return t.leg > best.leg ? t : best;
+  });
+}
+
+/**
+ * Layout for everyone in this car. The pair moves together: same committed
+ * pair on the next sequential leg (leg + 1) → both stay out (Finish task).
+ * If either partner is missing from that next leg, or that leg is skipped →
+ * both reports go back to base. Same committed pair on the previous sequential
+ * leg → start at PUP; otherwise on the way. Live and unsent reports use this.
+ */
+export function carTransitLayout(params: {
+  tripId: string;
+  userId: string;
+  carPosition: CarPosition;
+  shiftTrips: { id: string; shiftId?: string | null; leg: number }[];
+  tripCars: { tripId: string; carId: string; position: CarPosition }[];
+  assignments: { tripId: string; carId: string; userId: string; status: AssignmentStatus }[];
+}): CarTransitLayout {
+  const trip = params.shiftTrips.find((t) => t.id === params.tripId);
+  if (!trip) return { firstMovement: true, includeHomeBase: true };
+  const here = crewOnCarPosition({
+    tripId: trip.id,
+    position: params.carPosition,
+    tripCars: params.tripCars,
+    assignments: params.assignments,
+  });
+  const prev = neighbourTrip(trip, params.shiftTrips, "prev");
+  const next = neighbourTrip(trip, params.shiftTrips, "next");
+  const prevIsSequential = Boolean(prev && prev.leg === trip.leg - 1);
+  const nextIsSequential = Boolean(next && next.leg === trip.leg + 1);
+  const prevCrew = prevIsSequential
+    ? crewOnCarPosition({
+        tripId: prev!.id,
+        position: params.carPosition,
+        tripCars: params.tripCars,
+        assignments: params.assignments,
+        committedOnly: true,
+      })
+    : [];
+  const nextCrew = nextIsSequential
+    ? crewOnCarPosition({
+        tripId: next!.id,
+        position: params.carPosition,
+        tripCars: params.tripCars,
+        assignments: params.assignments,
+        committedOnly: true,
+      })
+    : [];
+  return {
+    firstMovement: !prevIsSequential || !sameOccupyingCrew(here, prevCrew),
+    includeHomeBase: !nextIsSequential || !sameOccupyingCrew(here, nextCrew),
+  };
 }

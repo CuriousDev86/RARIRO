@@ -12,7 +12,14 @@
  */
 
 import { shiftLabel } from "./shift";
-import { assignmentOccupiesSeat, CarPosition, compareJobThenLeg, formatJobDate, type AssignmentStatus } from "./trip";
+import {
+  assignmentOccupiesSeat,
+  CarPosition,
+  compareJobThenLeg,
+  compareShiftLegOrder,
+  formatJobDate,
+  type AssignmentStatus,
+} from "./trip";
 import { FieldRole, TripRole } from "./roles";
 
 export const InvoiceOrigin = {
@@ -96,16 +103,16 @@ export type Invoice = {
 
 export const JOURNEY_TRANSIT_EVENTS = [
   "UK team on way to location",
-  "UK team arrived PuP",
-  "UK team on route to DoP",
-  "UK team arrived at DoP",
+  "UK team arrived PUP",
+  "UK team on route to DOP",
+  "UK team arrived at DOP",
 ] as const;
 
-/** Later legs already start at the overnight PuP — not “on the way to location”. */
+/** Later legs already start at the overnight PUP — not “on the way to location”. */
 export const LATER_LEG_JOURNEY_EVENTS = [
-  "UK team start task at PuP",
-  "UK team on route to DoP",
-  "UK team arrived at DoP",
+  "UK team start task at PUP",
+  "UK team on route to DOP",
+  "UK team arrived at DOP",
 ] as const;
 
 export const FINISH_TASK_EVENT = "UK team finish task";
@@ -125,13 +132,64 @@ export function isFinishTaskEvent(label: string): boolean {
   return label === FINISH_TASK_EVENT;
 }
 
+export function normalizeTransitLabel(label: string): string {
+  return label.replaceAll("PuP", "PUP").replaceAll("DoP", "DOP");
+}
+
+/** First-movement and later-leg starts are the same journey slot when copying to a partner. */
+export const JOURNEY_COPY_START_LABELS = [
+  "UK team on way to location",
+  "UK team arrived PUP",
+  "UK team start task at PUP",
+] as const;
+
+export function journeyCopyFamily(label: string): string {
+  const n = normalizeTransitLabel(label);
+  if ((JOURNEY_COPY_START_LABELS as readonly string[]).includes(n)) return "start";
+  return n;
+}
+
+export function eventHasJourneyValue(row: {
+  location?: string | null;
+  occurredAt?: string | null;
+  odometer?: number | null;
+}): boolean {
+  return Boolean(row.occurredAt) || row.odometer != null || Boolean(row.location?.trim());
+}
+
+/** Prefer an exact label, then another filled row in the same copy family (PUP start aliases). */
+export function pickSourceEventForCopy<
+  T extends { label: string; location?: string | null; occurredAt?: string | null; odometer?: number | null },
+>(destLabel: string, source: T[]): T | undefined {
+  const destN = normalizeTransitLabel(destLabel);
+  const destFam = journeyCopyFamily(destLabel);
+  const candidates = source.filter((row) => journeyCopyFamily(row.label) === destFam);
+  if (candidates.length === 0) return undefined;
+  return [...candidates].sort((a, b) => {
+    const exact = Number(normalizeTransitLabel(b.label) === destN) - Number(normalizeTransitLabel(a.label) === destN);
+    if (exact) return exact;
+    return Number(eventHasJourneyValue(b)) - Number(eventHasJourneyValue(a));
+  })[0];
+}
+
+export function applyJourneyCopy<
+  T extends { label: string; location: string | null; occurredAt: string | null; odometer: number | null },
+>(dest: T[], source: T[]): T[] {
+  return dest.map((row) => {
+    const from = pickSourceEventForCopy(row.label, source);
+    if (!from) return row;
+    return { ...row, location: from.location ?? null, occurredAt: from.occurredAt ?? null, odometer: from.odometer ?? null };
+  });
+}
+
 export function isFirstMovementOnlyEvent(label: string): boolean {
-  return label === "UK team on way to location" || label === "UK team arrived PuP";
+  const n = normalizeTransitLabel(label);
+  return n === "UK team on way to location" || n === "UK team arrived PUP";
 }
 
 /**
- * Leg 1: on the way → PuP → DoP.
- * Leg 2+: start at PuP → DoP (already on site from the overnight).
+ * Leg 1: on the way → PUP → DOP.
+ * Leg 2+: start at PUP → DOP (already on site from the overnight).
  * Last / only leg then adds heading back and back at base.
  * Earlier stay-out legs add finish task instead of home base.
  */
@@ -143,8 +201,108 @@ export function transitEventsForLeg(
   return includeHomeBase ? [...journey, ...HOME_BASE_TRANSIT_EVENTS] : [...journey, FINISH_TASK_EVENT];
 }
 
+const TEMPLATE_TRANSIT_LABELS = new Set<string>([
+  ...JOURNEY_TRANSIT_EVENTS,
+  ...LATER_LEG_JOURNEY_EVENTS,
+  FINISH_TASK_EVENT,
+  ...HOME_BASE_TRANSIT_EVENTS,
+]);
+
+export function isVisibleTransitEvent(
+  label: string,
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+): boolean {
+  const n = normalizeTransitLabel(label);
+  return (transitEventsForLeg(includeHomeBase, opts) as readonly string[]).includes(n);
+}
+
+/** Finish task, home base, or start-at-PUP rows left over after the car’s layout changed. */
+export function isLayoutLeftoverEvent(
+  label: string,
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+): boolean {
+  const n = normalizeTransitLabel(label);
+  if (!TEMPLATE_TRANSIT_LABELS.has(n) && !TEMPLATE_TRANSIT_LABELS.has(label)) return false;
+  return !isVisibleTransitEvent(n, includeHomeBase, opts);
+}
+
+/** Display / fill order for a leg, ignoring stale duplicate sort_order values. */
+export function sortEventsForLeg<T extends { label: string }>(
+  rows: T[],
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+): T[] {
+  const rank = new Map(transitEventsForLeg(includeHomeBase, opts).map((label, i) => [label, i]));
+  return [...rows].sort(
+    (a, b) => (rank.get(normalizeTransitLabel(a.label)) ?? 999) - (rank.get(normalizeTransitLabel(b.label)) ?? 999),
+  );
+}
+
+/**
+ * Cards to fill: current car layout only, one row per event.
+ * Drops Finish task / start-at-PUP / home-base leftovers and duplicate labels
+ * left from Unsent reports after the form changed.
+ */
+export function pickVisibleTransitEvents<T extends { label: string }>(
+  rows: T[],
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+  prefer?: (row: T) => boolean,
+): T[] {
+  const eligible = rows.filter((e) => !isLayoutLeftoverEvent(e.label, includeHomeBase, opts));
+  const byKey = new Map<string, T[]>();
+  for (const row of eligible) {
+    const key = normalizeTransitLabel(row.label);
+    const list = byKey.get(key) ?? [];
+    list.push(row);
+    byKey.set(key, list);
+  }
+  const picked = [...byKey.values()].map((group) => group.find((r) => prefer?.(r)) ?? group[0]);
+  return sortEventsForLeg(picked, includeHomeBase, opts);
+}
+
+/**
+ * Re-number existing draft rows to the canonical leg list. Finish task must
+ * never share sort_order with arrived at DOP (that swap showed on backlog).
+ */
+export function planDraftEventSync(
+  existing: { id: string; label: string }[],
+  includeHomeBase: boolean,
+  opts: { firstMovement?: boolean } = {},
+): { updates: { id: string; sort_order: number; label: string }[]; inserts: { label: string; sort_order: number }[] } {
+  const canonical = [...transitEventsForLeg(includeHomeBase, opts)];
+  const unused = new Map<string, { id: string; label: string }[]>();
+  for (const row of existing) {
+    const key = normalizeTransitLabel(row.label);
+    const list = unused.get(key) ?? [];
+    list.push(row);
+    unused.set(key, list);
+  }
+  const updates: { id: string; sort_order: number; label: string }[] = [];
+  const inserts: { label: string; sort_order: number }[] = [];
+  const used = new Set<string>();
+  canonical.forEach((label, sort_order) => {
+    const row = unused.get(label)?.find((r) => !used.has(r.id));
+    if (row) {
+      used.add(row.id);
+      updates.push({ id: row.id, sort_order, label });
+    } else {
+      inserts.push({ label, sort_order });
+    }
+  });
+  let extra = canonical.length;
+  for (const row of existing) {
+    if (used.has(row.id)) continue;
+    updates.push({ id: row.id, sort_order: extra++, label: normalizeTransitLabel(row.label) });
+  }
+  return { updates, inserts };
+}
+
 export function invoiceFillGuide(params: {
   includeHomeBase: boolean;
+  firstMovement?: boolean;
   leg?: number | null;
   lastLeg?: number | null;
   nextReference?: string | null;
@@ -152,36 +310,55 @@ export function invoiceFillGuide(params: {
 }): { kicker: string; body: string } {
   const leg = params.leg && params.leg > 0 ? params.leg : 1;
   const last = params.lastLeg && params.lastLeg > 0 ? params.lastLeg : leg;
-  if (params.includeHomeBase && last <= 1) {
+  const first = params.firstMovement !== false;
+  const next = [params.nextReference, params.nextRoute].filter((p) => Boolean(p?.trim())).join(" · ");
+  const start = first
+    ? "Fill from on the way to location through drop"
+    : "Fill from start task at PUP through drop";
+  if (!params.includeHomeBase) {
     return {
-      kicker: `Leg ${leg} · one report for this duty`,
-      body: "Fill start through drop, then heading back to base and back at base. Save draft, copy to the driver if you are the passenger, then send for review.",
+      kicker: `Leg ${leg} of ${last} · this car stays out`,
+      body: next
+        ? `${start}, including Finish task. Do not fill home base. The same pair’s next report is ${next}.`
+        : `${start}, including Finish task. Home base is on this car’s later report.`,
     };
   }
-  if (!params.includeHomeBase) {
-    const next = [params.nextReference, params.nextRoute].filter((p) => Boolean(p?.trim())).join(" · ");
-    const start = leg > 1 ? "Fill from start task at PuP through drop, including Finish task." : "Fill this run to the overnight stop, including Finish task.";
+  if (first && last <= 1) {
     return {
-      kicker: `Leg ${leg} of ${last} · this movement only`,
-      body: next
-        ? `${start} Do not fill home base here. The next report is ${next}.`
-        : `${start} Home base is on the last leg.`,
+      kicker: `Leg ${leg} · one report for this duty`,
+      body: `${start}, then heading back to base and back at base. Save draft, copy to the driver if you are the passenger, then send for review.`,
     };
   }
   return {
-    kicker: `Leg ${leg} of ${last} · last leg, going home`,
-    body:
-      leg > 1
-        ? "Fill from start task at PuP through drop, then heading back to base and back at base."
-        : "Fill from the start of this movement through drop, then heading back to base and back at base.",
+    kicker: first
+      ? `Leg ${leg} of ${last} · this car returns to base`
+      : `Leg ${leg} of ${last} · last movement for this car, going home`,
+    body: `${start}, then heading back to base and back at base.`,
   };
 }
 
 /**
- * Warn only when this was a later last-leg report (Leg 2+) that someone had
- * accepted or started, and admin then added another leg. Leg 1 never warns.
- * Once Finish task is on the draft, the report has already adapted.
+ * Prompt when the car’s crew layout no longer matches the draft (stay-out vs
+ * return-to-base, or on-the-way vs start at PUP). Skip until someone accepted.
  */
+export function shouldWarnCarLayoutChange(params: {
+  includeHomeBase: boolean;
+  firstMovement: boolean;
+  hasFinishTask: boolean;
+  hasHomeBaseRows: boolean;
+  hasOnWay: boolean;
+  hasStartAtPuP: boolean;
+  crewHadStartedOrAccepted: boolean;
+}): boolean {
+  if (!params.crewHadStartedOrAccepted) return false;
+  if (!params.includeHomeBase && params.hasHomeBaseRows && !params.hasFinishTask) return true;
+  if (params.includeHomeBase && params.hasFinishTask && !params.hasHomeBaseRows) return true;
+  if (params.firstMovement && params.hasStartAtPuP && !params.hasOnWay) return true;
+  if (!params.firstMovement && params.hasOnWay && !params.hasStartAtPuP) return true;
+  return false;
+}
+
+/** @deprecated Use shouldWarnCarLayoutChange. Kept for the old last-leg-only prompt. */
 export function shouldWarnLastLegBecameOvernight(params: {
   tripLeg: number;
   isLast: boolean;
@@ -190,18 +367,36 @@ export function shouldWarnLastLegBecameOvernight(params: {
   crewHadStartedOrAccepted: boolean;
 }): boolean {
   if (params.tripLeg < 2) return false;
-  if (params.isLast) return false;
-  if (params.hasFinishTask) return false;
-  if (!params.hasHomeBaseRows) return false;
-  if (!params.crewHadStartedOrAccepted) return false;
-  return true;
+  return shouldWarnCarLayoutChange({
+    includeHomeBase: params.isLast,
+    firstMovement: true,
+    hasFinishTask: params.hasFinishTask,
+    hasHomeBaseRows: params.hasHomeBaseRows,
+    hasOnWay: true,
+    hasStartAtPuP: false,
+    crewHadStartedOrAccepted: params.crewHadStartedOrAccepted,
+  });
+}
+
+export function carLayoutChangeNotice(params: {
+  includeHomeBase: boolean;
+  firstMovement: boolean;
+  nextReference?: string | null;
+}): string {
+  const next = params.nextReference?.trim();
+  if (!params.includeHomeBase) {
+    return next
+      ? `This car stays out with the same pair. This report now stops at Finish task. Home base is on a later report (${next}). Times you already entered stay.`
+      : "This car stays out with the same pair. This report now stops at Finish task. Home base is on a later report for this car. Times you already entered stay.";
+  }
+  if (params.firstMovement) {
+    return "This car returns to base on this report (a partner is not on the next sequential leg). Fill on the way through back at base. Times you already entered stay.";
+  }
+  return "This car returns to base after this movement. Fill from start task at PUP through back at base. Times you already entered stay.";
 }
 
 export function shiftShapeChangeNotice(params: { nextReference?: string | null }): string {
-  const next = params.nextReference?.trim();
-  return next
-    ? `Admin added another leg (${next}). This report now stops at Finish task. Home base moves to the last leg. Times you already entered stay.`
-    : "Admin added another leg. This report now stops at Finish task. Home base moves to the last leg. Times you already entered stay.";
+  return carLayoutChangeNotice({ includeHomeBase: false, firstMovement: true, nextReference: params.nextReference });
 }
 
 export function defaultInvoiceTitle(params: {
@@ -414,7 +609,7 @@ export function groupInvoicesByShift<T extends InvoiceShiftSlice>(invoices: T[])
   return [...map.entries()]
     .map(([shiftId, list]) => {
       const ordered = list.slice().sort((a, b) =>
-        compareJobThenLeg({ jobDate: a.jobDate, leg: a.tripLeg }, { jobDate: b.jobDate, leg: b.tripLeg }),
+        compareShiftLegOrder({ jobDate: a.jobDate, leg: a.tripLeg }, { jobDate: b.jobDate, leg: b.tripLeg }),
       );
       const byLeg = new Map<number, T[]>();
       for (const inv of ordered) {

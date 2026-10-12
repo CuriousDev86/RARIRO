@@ -19,10 +19,13 @@ import {
   canReturnInvoice,
   compareHistoryNewestFirst,
   compareJobThenLeg,
+  compareShiftLegOrder,
   nextStatusAfterExport,
   personShiftInvoiceReady,
   shiftLabel,
   tripIsLastShiftLeg,
+  carTransitLayout,
+  CarPosition,
 } from "@rariro/domain";
 import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
@@ -46,6 +49,7 @@ export type InvoiceListItem = {
   trip_leg: number | null;
   shift_id?: string | null;
   include_home_base?: boolean;
+  first_movement?: boolean;
   shift_label?: string | null;
   shift_invoice_ready?: boolean;
   title: string | null;
@@ -107,6 +111,7 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
       ...i,
       shift_id: i.shift_id ?? null,
       include_home_base: true,
+      first_movement: true,
       shift_invoice_ready: true,
     }));
   }
@@ -126,19 +131,34 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
     );
   }
   const allTripIds = [...new Set(allTrips.map((t) => t.id))];
-  const [{ data: asgs }, { data: shiftInvoices }] = await Promise.all([
+  const [{ data: asgs }, { data: shiftInvoices }, { data: cars }] = await Promise.all([
     allTripIds.length
-      ? supabase.from("assignments").select("trip_id, user_id, status").in("trip_id", allTripIds)
-      : Promise.resolve({ data: [] as { trip_id: string; user_id: string; status: string }[] }),
+      ? supabase.from("assignments").select("id, trip_id, car_id, user_id, status").in("trip_id", allTripIds)
+      : Promise.resolve({
+          data: [] as { id: string; trip_id: string; car_id: string; user_id: string; status: string }[],
+        }),
     allTripIds.length
       ? supabase.from("invoices").select("trip_id, owner_id, status").in("trip_id", allTripIds)
       : Promise.resolve({ data: [] as { trip_id: string | null; owner_id: string; status: string }[] }),
+    allTripIds.length
+      ? supabase.from("trip_cars").select("id, trip_id, position").in("trip_id", allTripIds)
+      : Promise.resolve({ data: [] as { id: string; trip_id: string; position: string }[] }),
   ]);
   const assignments = (asgs ?? []).map((a) => ({
+    id: a.id,
     tripId: a.trip_id,
+    carId: a.car_id,
     userId: a.user_id,
     status: a.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus],
   }));
+  const tripCars = (cars ?? []).map((c) => ({
+    tripId: c.trip_id,
+    carId: c.id,
+    position: c.position as (typeof CarPosition)[keyof typeof CarPosition],
+  }));
+  const asgById = Object.fromEntries(assignments.map((a) => [a.id, a]));
+  const carById = Object.fromEntries((cars ?? []).map((c) => [c.id, c]));
+  const shiftTripRefs = allTrips.map((t) => ({ id: t.id, shiftId: t.shift_id, leg: t.leg }));
   const invoiceRows = (shiftInvoices ?? []).map((i) => ({
     tripId: i.trip_id,
     ownerId: i.owner_id,
@@ -162,10 +182,24 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
       : i.trip_id
         ? [i.trip_id]
         : [];
+    const asg = i.assignment_id ? asgById[i.assignment_id] : undefined;
+    const car = asg ? carById[asg.carId] : undefined;
+    const layout =
+      i.trip_id && car && ownerId
+        ? carTransitLayout({
+            tripId: i.trip_id,
+            userId: ownerId,
+            carPosition: car.position as (typeof CarPosition)[keyof typeof CarPosition],
+            shiftTrips: shiftTripRefs,
+            tripCars,
+            assignments,
+          })
+        : { firstMovement: (i.trip_leg ?? 1) <= 1, includeHomeBase: meta ? meta.last : true };
     return {
       ...i,
       shift_id: meta?.shift_id ?? i.shift_id ?? null,
-      include_home_base: meta ? meta.last : true,
+      include_home_base: layout.includeHomeBase,
+      first_movement: layout.firstMovement,
       shift_label: meta?.label ?? null,
       shift_invoice_ready: ownerId
         ? personShiftInvoiceReady({
@@ -179,8 +213,28 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
   });
 }
 
+async function applyLiveProfileNames(
+  supabase: SupabaseClient,
+  invoices: InvoiceListItem[],
+): Promise<InvoiceListItem[]> {
+  const ids = [
+    ...new Set(
+      invoices.flatMap((i) => [i.owner_id, i.counterpart_id].filter((id): id is string => Boolean(id))),
+    ),
+  ];
+  if (ids.length === 0) return invoices;
+  const { data: profiles } = await supabase.from("profiles").select("id, full_name").in("id", ids);
+  const nameById = Object.fromEntries((profiles ?? []).map((p) => [p.id, p.full_name]));
+  return invoices.map((i) => ({
+    ...i,
+    owner_name: (i.owner_id && nameById[i.owner_id]) || i.owner_name,
+    counterpart_name:
+      i.counterpart_id && nameById[i.counterpart_id] ? nameById[i.counterpart_id] : i.counterpart_name,
+  }));
+}
+
 async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
-  return attachShiftIds(supabase, await attachBodies(supabase, rows));
+  return attachShiftIds(supabase, await applyLiveProfileNames(supabase, await attachBodies(supabase, rows)));
 }
 
 const invoiceSelect =
@@ -459,7 +513,7 @@ export async function getShiftPersonInvoices(
     const invoices = await hydrateInvoices(supabase, data ?? []);
     return {
       invoices: invoices.sort((a, b) =>
-        compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
+        compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
       ),
       ready: invoices[0]?.shift_invoice_ready === true,
       error: null,

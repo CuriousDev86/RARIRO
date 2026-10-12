@@ -1,6 +1,6 @@
 "use client";
 
-import { formatJobDate, groupInvoicesByShift, hoursFromEvents, milesFromEvents } from "@rariro/domain";
+import { formatJobDate, groupInvoicesByShift, hoursFromEvents, milesFromEvents, pickVisibleTransitEvents } from "@rariro/domain";
 import type { InvoiceListItem } from "@/app/actions/invoices";
 import { useState, type ReactNode } from "react";
 
@@ -13,8 +13,16 @@ function slice(inv: InvoiceListItem) {
     tripReference: inv.trip_reference,
     ownerKey: inv.owner_id ?? inv.owner_name,
     ownerName: inv.owner_name,
-    hours: hoursFromEvents(inv.events.map((e) => ({ occurredAt: e.occurred_at }))),
-    miles: milesFromEvents(inv.events.map((e) => ({ odometer: e.odometer }))),
+    hours: hoursFromEvents(
+      pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
+        firstMovement: inv.first_movement !== false,
+      }).map((e) => ({ occurredAt: e.occurred_at })),
+    ),
+    miles: milesFromEvents(
+      pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
+        firstMovement: inv.first_movement !== false,
+      }).map((e) => ({ odometer: e.odometer })),
+    ),
     shiftCardLabel: inv.shift_label,
     shiftInvoiceReady: inv.shift_invoice_ready,
   };

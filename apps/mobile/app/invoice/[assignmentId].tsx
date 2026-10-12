@@ -2,6 +2,7 @@ import {
   AccountRole,
   InvoiceStatus,
   TripRole,
+  canOfferCopySavedJourney,
   canSubmitForReview,
   combineEventDateTime,
   displayInvoiceTitle,
@@ -9,11 +10,12 @@ import {
   hoursFromEvents,
   invoiceFillGuide,
   isFinishTaskEvent,
-  isFirstMovementOnlyEvent,
   isHomeBaseEvent,
+  pickVisibleTransitEvents,
+  normalizeTransitLabel,
+  shouldWarnCarLayoutChange,
+  carLayoutChangeNotice,
   milesFromEvents,
-  shouldWarnLastLegBecameOvernight,
-  shiftShapeChangeNotice,
   timePay,
   serializeForCompare,
   splitOccurredAt,
@@ -34,6 +36,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { loadShiftCarContext } from "../../lib/car-layout";
 import { ensureDraftInvoice } from "../../lib/ensure-draft-invoice";
 import { leaveDetail } from "../../lib/nav";
 import { InvoiceStatusBadge } from "../../lib/status-badge";
@@ -98,9 +101,12 @@ export default function InvoiceScreen() {
   const [fillGuide, setFillGuide] = useState({ kicker: "", body: "" });
   const [tripId, setTripId] = useState<string | null>(null);
   const includeHomeBaseRef = useRef(true);
+  const firstMovementRef = useRef(true);
+  const carIdRef = useRef<string | null>(null);
   const tripLegRef = useRef(1);
   const shapeReady = useRef(false);
   const shapePromptOpen = useRef(false);
+  const [savedDraft, setSavedDraft] = useState(false);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -110,6 +116,7 @@ export default function InvoiceScreen() {
       return;
     }
     const uid = session.session.user.id;
+    setSavedDraft(false);
     setLinkedAssignmentId(id);
     const { data: asgRow } = await supabase.from("assignments").select("status").eq("id", id).eq("user_id", uid).maybeSingle();
     if (asgRow?.status) setAssignmentStatus(asgRow.status);
@@ -152,7 +159,8 @@ export default function InvoiceScreen() {
     setStatus(invoice.status);
     setOwnerRole(invoice.owner_role);
     setNoExpenses(invoice.no_expenses);
-    setHeader(`${invoice.owner_name} · ${invoice.trip_reference ?? ""}`);
+    const { data: liveProfile } = await supabase.from("profiles").select("full_name").eq("id", uid).maybeSingle();
+    setHeader(`${liveProfile?.full_name?.trim() || invoice.owner_name} · ${invoice.trip_reference ?? ""}`);
     setJobDate(invoice.job_date);
     setHourlyRate(invoice.hourly_rate != null ? Number(invoice.hourly_rate) : null);
     setTitle(
@@ -166,53 +174,48 @@ export default function InvoiceScreen() {
     if (invoice.assignment_id) {
       const { data: asg } = await supabase
         .from("assignments")
-        .select("status")
+        .select("status, car_id")
         .eq("id", invoice.assignment_id)
         .maybeSingle();
       setAssignmentStatus(asg?.status ?? null);
+      carIdRef.current = asg?.car_id ?? null;
     } else {
       setAssignmentStatus(null);
+      carIdRef.current = null;
     }
-    if (invoice.trip_id) {
-      const { data: thisTrip } = await supabase
-        .from("trips")
-        .select("id, shift_id, leg, reference, route")
-        .eq("id", invoice.trip_id)
-        .maybeSingle();
-      const { data: siblings } = thisTrip?.shift_id
-        ? await supabase.from("trips").select("leg, reference, route").eq("shift_id", thisTrip.shift_id)
-        : { data: thisTrip ? [thisTrip] : [] };
-      const legs = (siblings ?? []).map((t) => t.leg);
-      const lastLeg = legs.length ? Math.max(...legs) : (thisTrip?.leg ?? invoice.trip_leg ?? 1);
-      const home = thisTrip ? thisTrip.leg >= lastLeg : true;
-      const next = (siblings ?? []).find((t) => t.leg === (thisTrip?.leg ?? 0) + 1);
-      tripLegRef.current = thisTrip?.leg ?? invoice.trip_leg ?? 1;
-      includeHomeBaseRef.current = home;
+    if (invoice.trip_id && carIdRef.current) {
+      const ctx = await loadShiftCarContext(invoice.trip_id, carIdRef.current, uid);
+      tripLegRef.current = ctx.leg;
+      includeHomeBaseRef.current = ctx.includeHomeBase;
+      firstMovementRef.current = ctx.firstMovement;
       shapeReady.current = true;
-      setFirstMovement((thisTrip?.leg ?? invoice.trip_leg ?? 1) <= 1);
-      setIncludeHomeBase(home);
+      setFirstMovement(ctx.firstMovement);
+      setIncludeHomeBase(ctx.includeHomeBase);
       setFillGuide(
         invoiceFillGuide({
-          includeHomeBase: home,
-          leg: thisTrip?.leg ?? invoice.trip_leg,
-          lastLeg,
-          nextReference: next?.reference ?? null,
-          nextRoute: next?.route ?? null,
+          includeHomeBase: ctx.includeHomeBase,
+          firstMovement: ctx.firstMovement,
+          leg: ctx.leg,
+          lastLeg: ctx.lastLeg,
+          nextReference: ctx.nextReference,
+          nextRoute: ctx.nextRoute,
         }),
       );
       const { data: crewRows } = await supabase.from("assignments").select("status").eq("trip_id", invoice.trip_id);
       const { data: existingEvents } = await supabase.from("invoice_events").select("label").eq("invoice_id", invoice.id);
       const labels = (existingEvents ?? []).map((e) => e.label);
-      const warn = shouldWarnLastLegBecameOvernight({
-        tripLeg: thisTrip?.leg ?? invoice.trip_leg ?? 1,
-        isLast: home,
+      const warn = shouldWarnCarLayoutChange({
+        includeHomeBase: ctx.includeHomeBase,
+        firstMovement: ctx.firstMovement,
         hasFinishTask: labels.some(isFinishTaskEvent),
         hasHomeBaseRows: labels.some(isHomeBaseEvent),
+        hasOnWay: labels.some((l) => l === "UK team on way to location"),
+        hasStartAtPuP: labels.some((l) => normalizeTransitLabel(l) === "UK team start task at PUP"),
         crewHadStartedOrAccepted: (crewRows ?? []).some(
           (a) => a.status === "accepted" || a.status === "live" || a.status === "completed",
         ),
       });
-      if (!warn && invoice.assignment_id) {
+      if (invoice.assignment_id) {
         await ensureDraftInvoice(invoice.assignment_id, uid);
       }
       setTripId(invoice.trip_id);
@@ -271,6 +274,7 @@ export default function InvoiceScreen() {
   }, [load]);
 
   function patchEvent(id: string, patch: Partial<EventRow>) {
+    setSavedDraft(false);
     setEvents((list) => list.map((e) => (e.id === id ? { ...e, ...patch } : e)));
   }
 
@@ -278,7 +282,7 @@ export default function InvoiceScreen() {
     for (const row of events) {
       const stamp = combineEventDateTime(row.occurred_date, row.occurred_time, jobDate);
       if (!stamp.ok) return stamp.reason;
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("invoice_events")
         .update({
           location: row.location,
@@ -289,6 +293,7 @@ export default function InvoiceScreen() {
         .select("id")
         .maybeSingle();
       if (error) return error.message;
+      if (!data?.id) return "Could not save a journey row. Save draft again, then copy.";
     }
     return null;
   }
@@ -348,10 +353,11 @@ export default function InvoiceScreen() {
     const asg = Array.isArray(assignmentId) ? assignmentId[0] : assignmentId;
 
     async function checkShiftShape() {
-      if (!shapeReady.current || shapePromptOpen.current || !tripId) return;
-      const { data, error } = await supabase.rpc("trip_is_last_shift_leg", { p_trip_id: tripId });
-      if (error) return;
-      const isLast = data === true;
+      if (!shapeReady.current || shapePromptOpen.current || !tripId || !carIdRef.current) return;
+      const { data: session } = await supabase.auth.getSession();
+      const uid = session.session?.user.id;
+      if (!uid) return;
+      const ctx = await loadShiftCarContext(tripId, carIdRef.current, uid);
       const { data: eventRows } = invoiceId
         ? await supabase.from("invoice_events").select("label").eq("invoice_id", invoiceId)
         : { data: [] as { label: string }[] };
@@ -360,35 +366,40 @@ export default function InvoiceScreen() {
       const crewHadStartedOrAccepted = (crew ?? []).some(
         (a) => a.status === "accepted" || a.status === "live" || a.status === "completed",
       );
-      let nextReference: string | null = null;
-      const { data: thisTrip } = await supabase.from("trips").select("shift_id, leg").eq("id", tripId).maybeSingle();
-      if (thisTrip?.shift_id) {
-        const { data: sibs } = await supabase.from("trips").select("leg, reference").eq("shift_id", thisTrip.shift_id);
-        nextReference = sibs?.find((t) => t.leg === thisTrip.leg + 1)?.reference ?? null;
-      }
-      const shouldWarn = shouldWarnLastLegBecameOvernight({
-        tripLeg: tripLegRef.current,
-        isLast,
+      const shouldWarn = shouldWarnCarLayoutChange({
+        includeHomeBase: ctx.includeHomeBase,
+        firstMovement: ctx.firstMovement,
         hasFinishTask: labels.some(isFinishTaskEvent),
         hasHomeBaseRows: labels.some(isHomeBaseEvent),
+        hasOnWay: labels.some((l) => l === "UK team on way to location"),
+        hasStartAtPuP: labels.some((l) => normalizeTransitLabel(l) === "UK team start task at PUP"),
         crewHadStartedOrAccepted,
       });
       if (!shouldWarn) return;
       shapePromptOpen.current = true;
-      Alert.alert("This shift changed", shiftShapeChangeNotice({ nextReference }), [
-        {
-          text: "Update this report",
-          onPress: () => {
-            void (async () => {
-              await persistAllRef.current();
-              const { data: session } = await supabase.auth.getSession();
-              if (asg && session?.session) await ensureDraftInvoice(asg, session.session.user.id);
-              includeHomeBaseRef.current = false;
-              await loadRef.current();
-            })();
+      Alert.alert(
+        "This car’s report changed",
+        carLayoutChangeNotice({
+          includeHomeBase: ctx.includeHomeBase,
+          firstMovement: ctx.firstMovement,
+          nextReference: ctx.nextReference,
+        }),
+        [
+          {
+            text: "Update this report",
+            onPress: () => {
+              void (async () => {
+                await persistAllRef.current();
+                const { data: session } = await supabase.auth.getSession();
+                if (asg && session?.session) await ensureDraftInvoice(asg, session.session.user.id);
+                includeHomeBaseRef.current = ctx.includeHomeBase;
+                firstMovementRef.current = ctx.firstMovement;
+                await loadRef.current();
+              })();
+            },
           },
-        },
-      ]);
+        ],
+      );
     }
 
     void checkShiftShape();
@@ -421,25 +432,31 @@ export default function InvoiceScreen() {
       .maybeSingle();
     setBusy(false);
     setMessageOk(!error);
-    setMessage(error?.message ?? "Draft saved.");
+    if (error) {
+      setMessage(error.message);
+      return;
+    }
+    setSavedDraft(true);
+    setMessage("Draft saved. You can copy this journey onto the driver’s report.");
   }
 
   async function saveToDriver() {
     if (!invoiceId) return;
-    setBusy(true);
-    setMessage(null);
-    const persistError = await persistAll();
-    if (persistError) {
-      setBusy(false);
+    const gate = canOfferCopySavedJourney(savedDraft);
+    if (!gate.ok) {
       setMessageOk(false);
-      setMessage(persistError);
+      setMessage(gate.reason);
       return;
     }
-    await supabase.from("invoices").update({ no_expenses: noExpenses, title: title.trim() }).eq("id", invoiceId);
+    setBusy(true);
+    setMessage(null);
     const { error } = await supabase.rpc("copy_journey_to_partner_draft", { p_from_invoice: invoiceId });
     setBusy(false);
     setMessageOk(!error);
-    setMessage(error?.message ?? "Journey copied onto the driver’s draft. A partial draft is enough. Expenses were not copied.");
+    setMessage(
+      error?.message ??
+        "Saved journey copied onto the driver’s draft in one go. Expenses were not copied.",
+    );
   }
 
   function confirmSubmit() {
@@ -563,9 +580,11 @@ export default function InvoiceScreen() {
 
   const editable = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
   const isPassenger = ownerRole === TripRole.Passenger;
-  const visibleEvents = events.filter(
-    (e) =>
-      (includeHomeBase || !isHomeBaseEvent(e.label)) && (firstMovement || !isFirstMovementOnlyEvent(e.label)),
+  const visibleEvents = pickVisibleTransitEvents(
+    events,
+    includeHomeBase,
+    { firstMovement },
+    (e) => Boolean(e.occurred_time) || e.odometer != null,
   );
   const hours = hoursFromEvents(
     visibleEvents.map((e) => {
@@ -596,7 +615,10 @@ export default function InvoiceScreen() {
         placeholderTextColor={colors.muted}
         editable={editable}
         value={title}
-        onChangeText={setTitle}
+        onChangeText={(value) => {
+          setSavedDraft(false);
+          setTitle(value);
+        }}
       />
       {visibleEvents.map((row) => (
         <View key={row.id} style={ui.card}>
@@ -771,9 +793,22 @@ export default function InvoiceScreen() {
             <Text style={ui.secondaryText}>{busy ? "Saving…" : "Save draft"}</Text>
           </Pressable>
           {isPassenger && linkedAssignmentId ? (
-            <Pressable style={ui.secondary} onPress={saveToDriver} disabled={busy}>
-              <Text style={ui.secondaryText}>Copy times to the driver’s report</Text>
-            </Pressable>
+            <>
+              <Pressable
+                style={[ui.secondary, !savedDraft || busy ? ui.buttonMuted : null]}
+                onPress={saveToDriver}
+                disabled={!savedDraft || busy}
+              >
+                <Text style={ui.secondaryText}>
+                  {savedDraft ? "Copy saved times to the driver’s report" : "Save your draft to copy to the driver"}
+                </Text>
+              </Pressable>
+              {!savedDraft ? (
+                <Text style={ui.sub}>
+                  Save this report first. Copy then fills the driver’s matching journey in one press, including PUP.
+                </Text>
+              ) : null}
+            </>
           ) : null}
           <Pressable style={ui.button} onPress={confirmSubmit} disabled={busy}>
             <Text style={ui.buttonText}>Submit for review</Text>

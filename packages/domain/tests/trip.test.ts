@@ -9,6 +9,7 @@ import {
   compareHistoryNewestFirst,
   compareJobDate,
   compareJobThenLeg,
+  compareShiftLegOrder,
   formatJobDate,
   canAcceptAssignment,
   canAssignUserToTrip,
@@ -83,6 +84,7 @@ describe("job dates", () => {
     expect(compareJobDate(null, "2026-10-09")).toBeGreaterThan(0);
     expect(compareJobThenLeg({ jobDate: "2026-10-09", leg: 2 }, { jobDate: "2026-10-09", leg: 1 })).toBeGreaterThan(0);
     expect(compareJobThenLeg({ jobDate: "2026-10-01", leg: 2 }, { jobDate: "2026-10-09", leg: 1 })).toBeLessThan(0);
+    expect(compareShiftLegOrder({ jobDate: "2026-10-11", leg: 1 }, { jobDate: "2026-10-09", leg: 2 })).toBeLessThan(0);
     expect(compareHistoryNewestFirst({ jobDate: "2026-10-09", leg: 1 }, { jobDate: "2026-10-01", leg: 2 })).toBeLessThan(0);
   });
 });

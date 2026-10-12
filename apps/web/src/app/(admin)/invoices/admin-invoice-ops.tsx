@@ -288,7 +288,7 @@ function AdminInvoiceEditor({
               Add expense
             </button>
           ) : null}
-          <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={(inv.trip_leg ?? 1) <= 1} />
+          <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} />
           {message ? <p className="text-sm text-[#8b9aab]">{message}</p> : null}
           <button
             type="button"

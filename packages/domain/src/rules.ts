@@ -11,8 +11,7 @@ import {
   Invoice,
   InvoiceOrigin,
   InvoiceStatus,
-  isFirstMovementOnlyEvent,
-  isHomeBaseEvent,
+  pickVisibleTransitEvents,
   serializeForCompare,
 } from "./invoice";
 import { Actor, FieldRole, isAdmin, isFieldAccount, isFieldRole } from "./roles";
@@ -38,11 +37,7 @@ function requiredEventsComplete(
   includeHomeBase: boolean,
   firstMovement: boolean,
 ): boolean {
-  const required = events.filter((event) => {
-    if (!includeHomeBase && isHomeBaseEvent(event.label)) return false;
-    if (!firstMovement && isFirstMovementOnlyEvent(event.label)) return false;
-    return true;
-  });
+  const required = pickVisibleTransitEvents(events, includeHomeBase, { firstMovement }, eventTimeAndMilesFilled);
   if (required.length === 0) return false;
   return required.every(eventTimeAndMilesFilled);
 }
@@ -204,6 +199,17 @@ export function canCopyJourneyToPartnerDraft(params: {
   const editable = (status: Invoice["status"]) =>
     status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
   return editable(params.from.status) && editable(params.partner.status);
+}
+
+/** Passenger must Save draft first. Copy then uses that saved journey, not unsaved fields. */
+export function canOfferCopySavedJourney(savedDraft: boolean): { ok: true } | { ok: false; reason: string } {
+  if (!savedDraft) {
+    return {
+      ok: false,
+      reason: "Save your draft first. Then copy that saved journey onto the driver’s report.",
+    };
+  }
+  return { ok: true };
 }
 
 export function canDismissBacklogInvoice(params: {

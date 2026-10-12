@@ -245,13 +245,14 @@ export default function HomeScreen() {
       contentContainerStyle={{ paddingBottom: 40 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#c44b3c" />}
     >
-      {fullName ? <Text style={styles.hello}>Hello, {fullName}</Text> : <Text style={styles.hello}>Hello</Text>}
+      {fullName ? <Text style={styles.hello}>Hey, {fullName}</Text> : <Text style={styles.hello}>Hey</Text>}
       {phone ? <Text style={styles.phone}>{phone}</Text> : null}
       <Text style={styles.sectionTitle}>Your trips</Text>
       <Text style={ui.sub}>
-        Accept each job. One transit report per leg: overnight legs stop at Finish task; the last (or only) leg includes
-        back to base. Start Leg 1 first; later legs wait until that trip is completed. Anyone can Start once everyone
-        has accepted — both cars go live. Complete ends the whole trip.
+        Accept each job. One transit report per leg: the pair in a car moves together. If both are on the next
+        sequential leg, this report stops at Finish task; if either is not, both travel back to base. Start Leg 1 first;
+        later legs wait until that trip is completed. Anyone can Start once everyone has accepted — both cars go live.
+        Complete ends the whole trip.
       </Text>
       {unreadNotices > 0 ? (
         <Pressable style={styles.noticeBanner} onPress={() => router.push("/notices")}>

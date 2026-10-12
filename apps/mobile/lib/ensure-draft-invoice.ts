@@ -1,20 +1,17 @@
-import { defaultInvoiceTitle, transitEventsForLeg } from "@rariro/domain";
+import { defaultInvoiceTitle, planDraftEventSync, transitEventsForLeg } from "@rariro/domain";
+import { loadShiftCarContext } from "./car-layout";
 import { supabase } from "./supabase";
 
-async function includeHomeBaseForTrip(tripId: string): Promise<boolean> {
-  const { data, error } = await supabase.rpc("trip_is_last_shift_leg", { p_trip_id: tripId });
-  if (error) return true;
-  return data === true;
-}
-
-async function insertMissingEvents(invoiceId: string, labels: readonly string[]) {
-  const { data: existing } = await supabase.from("invoice_events").select("label").eq("invoice_id", invoiceId);
-  const have = new Set((existing ?? []).map((e) => e.label));
-  const toAdd = labels
-    .map((label, sort_order) => ({ invoice_id: invoiceId, sort_order, label }))
-    .filter((row) => !have.has(row.label));
-  if (toAdd.length === 0) return;
-  await supabase.from("invoice_events").insert(toAdd);
+async function syncDraftEvents(invoiceId: string, includeHomeBase: boolean, firstMovement: boolean) {
+  const { data: existing } = await supabase.from("invoice_events").select("id, label").eq("invoice_id", invoiceId);
+  const plan = planDraftEventSync(existing ?? [], includeHomeBase, { firstMovement });
+  for (const row of plan.updates) {
+    await supabase.from("invoice_events").update({ sort_order: row.sort_order, label: row.label }).eq("id", row.id);
+  }
+  if (plan.inserts.length === 0) return;
+  await supabase.from("invoice_events").insert(
+    plan.inserts.map((row) => ({ invoice_id: invoiceId, sort_order: row.sort_order, label: row.label })),
+  );
 }
 
 /** One draft invoice per live assignment. Safe to call more than once. */
@@ -26,15 +23,11 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
     .eq("owner_id", userId)
     .maybeSingle();
   if (existing?.id) {
-    const { data: asg } = await supabase.from("assignments").select("trip_id").eq("id", assignmentId).maybeSingle();
-    const includeHomeBase = asg?.trip_id ? await includeHomeBaseForTrip(asg.trip_id) : true;
-    const { data: tripRow } = asg?.trip_id
-      ? await supabase.from("trips").select("leg").eq("id", asg.trip_id).maybeSingle()
-      : { data: null };
-    await insertMissingEvents(
-      existing.id,
-      transitEventsForLeg(includeHomeBase, { firstMovement: (tripRow?.leg ?? 1) <= 1 }),
-    );
+    const { data: asg } = await supabase.from("assignments").select("trip_id, car_id").eq("id", assignmentId).maybeSingle();
+    if (asg?.trip_id && asg.car_id) {
+      const layout = await loadShiftCarContext(asg.trip_id, asg.car_id, userId);
+      await syncDraftEvents(existing.id, layout.includeHomeBase, layout.firstMovement);
+    }
     return { invoiceId: existing.id };
   }
 
@@ -106,8 +99,8 @@ export async function ensureDraftInvoice(assignmentId: string, userId: string): 
     return { error: invError?.message ?? "Could not start invoice." };
   }
 
-  const includeHomeBase = await includeHomeBaseForTrip(trip.id);
-  const events = transitEventsForLeg(includeHomeBase, { firstMovement: trip.leg <= 1 }).map((label, sort_order) => ({
+  const layout = await loadShiftCarContext(trip.id, asg.car_id, userId);
+  const events = transitEventsForLeg(layout.includeHomeBase, { firstMovement: layout.firstMovement }).map((label, sort_order) => ({
     invoice_id: invoice.id,
     sort_order,
     label,

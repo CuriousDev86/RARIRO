@@ -102,6 +102,15 @@ export function assignmentOccupiesSeat(status: AssignmentStatus): boolean {
   );
 }
 
+/** Confirmed on that leg for transit layout (skip a pending middle leg = go home). */
+export function assignmentCommittedToSeat(status: AssignmentStatus): boolean {
+  return (
+    status === AssignmentStatus.Accepted ||
+    status === AssignmentStatus.Live ||
+    status === AssignmentStatus.Completed
+  );
+}
+
 /** Job date YYYY-MM-DD for lists. Missing dates sort last. */
 export function compareJobDate(a: string | null | undefined, b: string | null | undefined): number {
   if (!a && !b) return 0;
@@ -118,6 +127,16 @@ export function compareJobThenLeg(
   const byDate = compareJobDate(a.jobDate ?? null, b.jobDate ?? null);
   if (byDate !== 0) return byDate;
   return (a.leg ?? 0) - (b.leg ?? 0);
+}
+
+/** One shift: Leg 1, then Leg 2, … even if a later leg has an earlier job date. */
+export function compareShiftLegOrder(
+  a: { jobDate?: string | null; leg?: number | null },
+  b: { jobDate?: string | null; leg?: number | null },
+): number {
+  const byLeg = (a.leg ?? 0) - (b.leg ?? 0);
+  if (byLeg !== 0) return byLeg;
+  return compareJobDate(a.jobDate ?? null, b.jobDate ?? null);
 }
 
 /** History: newest job date first; same day still 1st leg then 2nd. */

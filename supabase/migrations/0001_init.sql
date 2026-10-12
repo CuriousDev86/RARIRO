@@ -628,6 +628,64 @@ insert into storage.buckets (id, name, public)
 values ('mileage-photos', 'mileage-photos', false)
 on conflict (id) do nothing;
 
+create or replace function public.normalize_transit_label(p_label text)
+returns text
+language sql
+immutable
+as $$
+  select replace(replace(coalesce(p_label, ''), 'PuP', 'PUP'), 'DoP', 'DOP');
+$$;
+
+create or replace function public.journey_copy_label_family(p_label text)
+returns text
+language sql
+immutable
+as $$
+  select case public.normalize_transit_label(p_label)
+    when 'UK team on way to location' then 'start'
+    when 'UK team arrived PUP' then 'start'
+    when 'UK team start task at PUP' then 'start'
+    else public.normalize_transit_label(p_label)
+  end;
+$$;
+
+create or replace function public.transit_labels_for_layout(p_first boolean, p_home boolean)
+returns text[]
+language sql
+immutable
+as $$
+  select case
+    when coalesce(p_first, true) and coalesce(p_home, true) then array[
+      'UK team on way to location',
+      'UK team arrived PUP',
+      'UK team on route to DOP',
+      'UK team arrived at DOP',
+      'UK team heading back to base',
+      'UK team back at base'
+    ]
+    when coalesce(p_first, true) and not coalesce(p_home, true) then array[
+      'UK team on way to location',
+      'UK team arrived PUP',
+      'UK team on route to DOP',
+      'UK team arrived at DOP',
+      'UK team finish task'
+    ]
+    when not coalesce(p_first, true) and coalesce(p_home, true) then array[
+      'UK team start task at PUP',
+      'UK team on route to DOP',
+      'UK team arrived at DOP',
+      'UK team heading back to base',
+      'UK team back at base'
+    ]
+    else array[
+      'UK team start task at PUP',
+      'UK team on route to DOP',
+      'UK team arrived at DOP',
+      'UK team finish task'
+    ]
+  end;
+$$;
+
 create or replace function public.copy_journey_to_partner_draft(p_from_invoice uuid)
 returns jsonb
 language plpgsql
@@ -639,6 +697,9 @@ declare
   dst public.invoices%rowtype;
   src_asg public.assignments%rowtype;
   drv_asg public.assignments%rowtype;
+  v_layout json;
+  v_labels text[];
+  i int;
 begin
   select * into src from public.invoices where id = p_from_invoice;
   if not found then
@@ -668,8 +729,16 @@ begin
   from public.invoices
   where assignment_id = drv_asg.id
     and owner_id = drv_asg.user_id
+    and status in ('draft', 'returned')
+  order by case status when 'returned' then 0 else 1 end, updated_at desc
   limit 1;
   if dst.id is null then
+    if exists (
+      select 1 from public.invoices
+      where assignment_id = drv_asg.id and owner_id = drv_asg.user_id
+    ) then
+      raise exception 'the driver has already sent their report';
+    end if;
     insert into public.invoices (
       origin, status, trip_id, assignment_id, owner_id, owner_role,
       car_position, trip_leg, owner_name, counterpart_id, counterpart_name,
@@ -698,10 +767,6 @@ begin
     join public.profiles drv on drv.id = drv_asg.user_id
     where t.id = drv_asg.trip_id
     returning * into dst;
-    insert into public.invoice_events (invoice_id, sort_order, label)
-    select dst.id, e.sort_order, e.label
-    from public.invoice_events e
-    where e.invoice_id = src.id;
   end if;
   if dst.id is null then
     raise exception 'could not create the driver report';
@@ -709,18 +774,65 @@ begin
   if dst.status not in ('draft', 'returned') then
     raise exception 'the driver has already sent their report';
   end if;
+
+  v_layout := public.car_transit_layout(drv_asg.trip_id, drv_asg.car_id, drv_asg.user_id);
+  v_labels := public.transit_labels_for_layout(
+    coalesce((v_layout->>'first_movement')::boolean, true),
+    coalesce((v_layout->>'include_home_base')::boolean, true)
+  );
+  for i in 1..coalesce(array_length(v_labels, 1), 0) loop
+    insert into public.invoice_events (invoice_id, sort_order, label)
+    select dst.id, i - 1, v_labels[i]
+    where not exists (
+      select 1
+      from public.invoice_events d
+      where d.invoice_id = dst.id
+        and public.normalize_transit_label(d.label) = public.normalize_transit_label(v_labels[i])
+    );
+  end loop;
+
+  insert into public.invoice_events (invoice_id, sort_order, label, location, occurred_at, odometer)
+  select dst.id, s.sort_order, s.label, s.location, s.occurred_at, s.odometer
+  from public.invoice_events s
+  where s.invoice_id = src.id
+    and not exists (
+      select 1
+      from public.invoice_events d
+      where d.invoice_id = dst.id
+        and public.normalize_transit_label(d.label) = public.normalize_transit_label(s.label)
+    );
+
   update public.invoice_events d
   set location = s.location,
       occurred_at = s.occurred_at,
       odometer = s.odometer
-  from public.invoice_events s
-  where d.invoice_id = dst.id
-    and s.invoice_id = src.id
-    and d.label = s.label;
+  from (
+    select distinct on (d2.id)
+      d2.id as dest_id,
+      s.location,
+      s.occurred_at,
+      s.odometer
+    from public.invoice_events d2
+    join public.invoice_events s
+      on s.invoice_id = src.id
+     and public.journey_copy_label_family(s.label) = public.journey_copy_label_family(d2.label)
+    where d2.invoice_id = dst.id
+    order by d2.id,
+      (public.normalize_transit_label(s.label) = public.normalize_transit_label(d2.label)) desc,
+      (s.occurred_at is not null) desc,
+      (s.odometer is not null) desc,
+      (nullif(btrim(coalesce(s.location, '')), '') is not null) desc,
+      s.sort_order
+  ) s
+  where d.id = s.dest_id;
+
   return jsonb_build_object('ok', true);
 end;
 $$;
 
+grant execute on function public.normalize_transit_label(text) to authenticated;
+grant execute on function public.journey_copy_label_family(text) to authenticated;
+grant execute on function public.transit_labels_for_layout(boolean, boolean) to authenticated;
 grant execute on function public.copy_journey_to_partner_draft(uuid) to authenticated;
 
 create policy notices_select_own_or_admin on public.notices
@@ -754,6 +866,136 @@ create trigger notices_owner_update_guard
 
 grant select, insert, update on table public.notices to authenticated;
 
+create or replace function public.occupying_crew_on_car_position(p_trip_id uuid, p_position public.car_position)
+returns uuid[]
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(array_agg(u order by u), '{}'::uuid[])
+  from (
+    select distinct a.user_id as u
+    from public.assignments a
+    join public.trip_cars c on c.id = a.car_id
+    where a.trip_id = p_trip_id
+      and c.position = p_position
+      and a.status in ('pending_accept', 'accepted', 'live', 'completed')
+  ) s;
+$$;
+
+create or replace function public.same_occupying_crew(p_a uuid[], p_b uuid[])
+returns boolean
+language sql
+immutable
+as $$
+  select coalesce(array_length(p_a, 1), 0) > 0
+     and coalesce(array_length(p_a, 1), 0) = coalesce(array_length(p_b, 1), 0)
+     and p_a = p_b;
+$$;
+
+create or replace function public.user_committed_on_car_position(p_trip_id uuid, p_position public.car_position, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.assignments a
+    join public.trip_cars c on c.id = a.car_id
+    where a.trip_id = p_trip_id
+      and c.position = p_position
+      and a.user_id = p_user_id
+      and a.status in ('accepted', 'live', 'completed')
+  );
+$$;
+
+create or replace function public.committed_crew_on_car_position(p_trip_id uuid, p_position public.car_position)
+returns uuid[]
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(array_agg(u order by u), '{}'::uuid[])
+  from (
+    select distinct a.user_id as u
+    from public.assignments a
+    join public.trip_cars c on c.id = a.car_id
+    where a.trip_id = p_trip_id
+      and c.position = p_position
+      and a.status in ('accepted', 'live', 'completed')
+  ) s;
+$$;
+
+create or replace function public.car_transit_layout(p_trip_id uuid, p_car_id uuid, p_user_id uuid)
+returns json
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_shift uuid;
+  v_leg int;
+  v_pos public.car_position;
+  v_here uuid[];
+  v_prev uuid[];
+  v_next uuid[];
+  v_prev_trip uuid;
+  v_next_trip uuid;
+  v_prev_leg int;
+  v_next_leg int;
+begin
+  select t.shift_id, t.leg, c.position
+    into v_shift, v_leg, v_pos
+    from public.trips t
+    join public.trip_cars c on c.id = p_car_id and c.trip_id = t.id
+   where t.id = p_trip_id;
+  if v_pos is null then
+    return json_build_object('first_movement', true, 'include_home_base', true);
+  end if;
+  v_here := public.occupying_crew_on_car_position(p_trip_id, v_pos);
+  if v_shift is null then
+    return json_build_object('first_movement', true, 'include_home_base', true);
+  end if;
+  select t.id, t.leg into v_prev_trip, v_prev_leg
+    from public.trips t
+   where t.shift_id = v_shift and t.leg < v_leg
+   order by t.leg desc
+   limit 1;
+  select t.id, t.leg into v_next_trip, v_next_leg
+    from public.trips t
+   where t.shift_id = v_shift and t.leg > v_leg
+   order by t.leg asc
+   limit 1;
+  v_prev := case
+    when v_prev_trip is not null and v_prev_leg = v_leg - 1 then public.committed_crew_on_car_position(v_prev_trip, v_pos)
+    else '{}'::uuid[]
+  end;
+  v_next := case
+    when v_next_trip is not null and v_next_leg = v_leg + 1 then public.committed_crew_on_car_position(v_next_trip, v_pos)
+    else '{}'::uuid[]
+  end;
+  return json_build_object(
+    'first_movement', v_prev_leg is distinct from v_leg - 1 or not public.same_occupying_crew(v_here, v_prev),
+    'include_home_base', v_next_leg is distinct from v_leg + 1 or not public.same_occupying_crew(v_here, v_next),
+    'leg', v_leg,
+    'last_leg', (select max(t.leg) from public.trips t where t.shift_id = v_shift),
+    'next_reference', case when v_next_leg = v_leg + 1 then (select t.reference from public.trips t where t.id = v_next_trip) end,
+    'next_route', case when v_next_leg = v_leg + 1 then (select t.route from public.trips t where t.id = v_next_trip) end
+  );
+end;
+$$;
+
+grant execute on function public.occupying_crew_on_car_position(uuid, public.car_position) to authenticated;
+grant execute on function public.same_occupying_crew(uuid[], uuid[]) to authenticated;
+grant execute on function public.user_committed_on_car_position(uuid, public.car_position, uuid) to authenticated;
+grant execute on function public.committed_crew_on_car_position(uuid, public.car_position) to authenticated;
+grant execute on function public.car_transit_layout(uuid, uuid, uuid) to authenticated;
+
 create or replace function public.ensure_staff_draft_for_assignment(p_assignment_id uuid)
 returns uuid
 language plpgsql
@@ -768,7 +1010,9 @@ declare
   v_other uuid;
   v_other_name text;
   v_invoice uuid;
-  v_last boolean;
+  v_layout json;
+  v_first boolean;
+  v_home boolean;
   v_labels text[];
   i int;
 begin
@@ -799,7 +1043,9 @@ begin
      and a.id is distinct from v_asg.id
      and a.status in ('pending_accept', 'accepted', 'live', 'completed')
    limit 1;
-  v_last := public.trip_is_last_shift_leg(v_asg.trip_id);
+  v_layout := public.car_transit_layout(v_asg.trip_id, v_asg.car_id, v_asg.user_id);
+  v_first := coalesce((v_layout->>'first_movement')::boolean, true);
+  v_home := coalesce((v_layout->>'include_home_base')::boolean, true);
   insert into public.invoices (
     origin, status, trip_id, assignment_id, owner_id, owner_role, car_position, trip_leg,
     owner_name, counterpart_id, counterpart_name, trip_reference, route, job_date, title,
@@ -814,39 +1060,39 @@ begin
     )),
     false, v_asg.user_id
   ) returning id into v_invoice;
-  if v_trip.leg <= 1 then
-    if v_last then
+  if v_first then
+    if v_home then
       v_labels := array[
         'UK team on way to location',
-        'UK team arrived PuP',
-        'UK team on route to DoP',
-        'UK team arrived at DoP',
+        'UK team arrived PUP',
+        'UK team on route to DOP',
+        'UK team arrived at DOP',
         'UK team heading back to base',
         'UK team back at base'
       ];
     else
       v_labels := array[
         'UK team on way to location',
-        'UK team arrived PuP',
-        'UK team on route to DoP',
-        'UK team arrived at DoP',
+        'UK team arrived PUP',
+        'UK team on route to DOP',
+        'UK team arrived at DOP',
         'UK team finish task'
       ];
     end if;
   else
-    if v_last then
+    if v_home then
       v_labels := array[
-        'UK team start task at PuP',
-        'UK team on route to DoP',
-        'UK team arrived at DoP',
+        'UK team start task at PUP',
+        'UK team on route to DOP',
+        'UK team arrived at DOP',
         'UK team heading back to base',
         'UK team back at base'
       ];
     else
       v_labels := array[
-        'UK team start task at PuP',
-        'UK team on route to DoP',
-        'UK team arrived at DoP',
+        'UK team start task at PUP',
+        'UK team on route to DOP',
+        'UK team arrived at DOP',
         'UK team finish task'
       ];
     end if;

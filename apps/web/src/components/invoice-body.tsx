@@ -1,4 +1,4 @@
-import { hoursFromEvents, isFirstMovementOnlyEvent, isHomeBaseEvent, milesFromEvents, timePay } from "@rariro/domain";
+import { hoursFromEvents, milesFromEvents, pickVisibleTransitEvents, timePay } from "@rariro/domain";
 
 export type InvoiceEventView = {
   label: string;
@@ -47,11 +47,12 @@ export function InvoiceBody({
   includeHomeBase?: boolean;
   firstMovement?: boolean;
 }) {
-  const visible = events.filter((e) => {
-    if (!includeHomeBase && isHomeBaseEvent(e.label)) return false;
-    if (!firstMovement && isFirstMovementOnlyEvent(e.label)) return false;
-    return true;
-  });
+  const visible = pickVisibleTransitEvents(
+    events,
+    includeHomeBase,
+    { firstMovement },
+    (e) => Boolean(e.occurred_at) || e.odometer != null,
+  );
   const hours = hoursFromEvents(visible.map((e) => ({ occurredAt: e.occurred_at })));
   const miles = milesFromEvents(visible.map((e) => ({ odometer: e.odometer })));
   const rate = hourlyRate == null || hourlyRate === undefined ? null : Number(hourlyRate);

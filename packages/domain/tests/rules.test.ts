@@ -18,6 +18,7 @@ import {
   canReturnInvoice,
   canStandardExport,
   canCopyJourneyToPartnerDraft,
+  canOfferCopySavedJourney,
   canDismissBacklogInvoice,
   canSubmitForReview,
   defaultInvoiceTitle,
@@ -30,14 +31,23 @@ import {
   groupInvoicesByShift,
   hoursFromEvents,
   invoiceFillGuide,
+  shouldWarnCarLayoutChange,
   shouldWarnLastLegBecameOvernight,
   shiftShapeChangeNotice,
+  carLayoutChangeNotice,
   personShiftInvoiceReady,
   isHomeBaseEvent,
+  isFirstMovementOnlyEvent,
+  planDraftEventSync,
+  sortEventsForLeg,
+  pickVisibleTransitEvents,
+  applyJourneyCopy,
   milesFromEvents,
   personDutyTotals,
   timePay,
   transitEventsForLeg,
+  isVisibleTransitEvent,
+  isLayoutLeftoverEvent,
   nextStatusAfterExport,
   serializeForCompare,
   staffInvoiceComplete,
@@ -175,9 +185,9 @@ describe("staff completeness", () => {
   it("does not require home-base events until the last leg of the shift", () => {
     const journey = [
       { id: "e1", label: "UK team on way to location", location: "A", occurredAt: "2026-10-10T08:00:00", odometer: 10 },
-      { id: "e2", label: "UK team arrived PuP", location: "B", occurredAt: "2026-10-10T09:00:00", odometer: 20 },
-      { id: "e3", label: "UK team on route to DoP", location: "C", occurredAt: "2026-10-10T09:10:00", odometer: 21 },
-      { id: "e4", label: "UK team arrived at DoP", location: "D", occurredAt: "2026-10-10T11:00:00", odometer: 80 },
+      { id: "e2", label: "UK team arrived PUP", location: "B", occurredAt: "2026-10-10T09:00:00", odometer: 20 },
+      { id: "e3", label: "UK team on route to DOP", location: "C", occurredAt: "2026-10-10T09:10:00", odometer: 21 },
+      { id: "e4", label: "UK team arrived at DOP", location: "D", occurredAt: "2026-10-10T11:00:00", odometer: 80 },
       { id: "e5", label: "UK team heading back to base", location: null, occurredAt: null, odometer: null },
       { id: "e6", label: "UK team back at base", location: null, occurredAt: null, odometer: null },
     ];
@@ -186,26 +196,49 @@ describe("staff completeness", () => {
     expect(staffInvoiceComplete(draft, { includeHomeBase: false })).toBe(true);
     expect(transitEventsForLeg(false)).toEqual([
       "UK team on way to location",
-      "UK team arrived PuP",
-      "UK team on route to DoP",
-      "UK team arrived at DoP",
+      "UK team arrived PUP",
+      "UK team on route to DOP",
+      "UK team arrived at DOP",
       "UK team finish task",
     ]);
     expect(transitEventsForLeg(true, { firstMovement: false })).toEqual([
-      "UK team start task at PuP",
-      "UK team on route to DoP",
-      "UK team arrived at DoP",
+      "UK team start task at PUP",
+      "UK team on route to DOP",
+      "UK team arrived at DOP",
       "UK team heading back to base",
       "UK team back at base",
     ]);
     expect(transitEventsForLeg(true)).toHaveLength(6);
     expect(isHomeBaseEvent("UK team back at base")).toBe(true);
-    expect(isHomeBaseEvent("UK team arrived at DoP")).toBe(false);
-    expect(invoiceFillGuide({ includeHomeBase: true, leg: 1, lastLeg: 1 }).kicker).toContain("one report");
-    expect(invoiceFillGuide({ includeHomeBase: false, leg: 1, lastLeg: 2, nextReference: "A22361" }).body).toContain(
+    expect(isHomeBaseEvent("UK team arrived at DOP")).toBe(false);
+    expect(isVisibleTransitEvent("UK team finish task", true, { firstMovement: true })).toBe(false);
+    expect(isVisibleTransitEvent("UK team finish task", false, { firstMovement: true })).toBe(true);
+    expect(isLayoutLeftoverEvent("UK team finish task", true, { firstMovement: true })).toBe(true);
+    expect(isLayoutLeftoverEvent("UK team heading back to base", false, { firstMovement: true })).toBe(true);
+    const homeFilled = journey.map((e, i) =>
+      i >= 4 ? { ...e, occurredAt: `2026-10-10T1${i}:00:00`, odometer: 80 + i } : e,
+    );
+    expect(
+      staffInvoiceComplete(
+        invoice({
+          noExpenses: true,
+          events: [
+            ...homeFilled,
+            { id: "e7", label: "UK team finish task", location: null, occurredAt: null, odometer: null },
+          ],
+        }),
+        { includeHomeBase: true, firstMovement: true },
+      ),
+    ).toBe(true);
+    expect(invoiceFillGuide({ includeHomeBase: true, firstMovement: true, leg: 1, lastLeg: 1 }).kicker).toContain(
+      "one report",
+    );
+    expect(invoiceFillGuide({ includeHomeBase: false, firstMovement: true, leg: 1, lastLeg: 2, nextReference: "A22361" }).body).toContain(
       "A22361",
     );
-    expect(invoiceFillGuide({ includeHomeBase: true, leg: 2, lastLeg: 2 }).kicker).toContain("last leg");
+    expect(
+      invoiceFillGuide({ includeHomeBase: true, firstMovement: false, leg: 2, lastLeg: 2 }).kicker,
+    ).toContain("going home");
     expect(
       shouldWarnLastLegBecameOvernight({
         tripLeg: 1,
@@ -234,6 +267,89 @@ describe("staff completeness", () => {
       }),
     ).toBe(false);
     expect(shiftShapeChangeNotice({ nextReference: "A3" })).toContain("Finish task");
+    expect(
+      shouldWarnCarLayoutChange({
+        includeHomeBase: true,
+        firstMovement: true,
+        hasFinishTask: true,
+        hasHomeBaseRows: false,
+        hasOnWay: true,
+        hasStartAtPuP: false,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldWarnCarLayoutChange({
+        includeHomeBase: false,
+        firstMovement: true,
+        hasFinishTask: true,
+        hasHomeBaseRows: false,
+        hasOnWay: true,
+        hasStartAtPuP: false,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldWarnCarLayoutChange({
+        includeHomeBase: true,
+        firstMovement: true,
+        hasFinishTask: false,
+        hasHomeBaseRows: true,
+        hasOnWay: false,
+        hasStartAtPuP: true,
+        crewHadStartedOrAccepted: true,
+      }),
+    ).toBe(true);
+    expect(carLayoutChangeNotice({ includeHomeBase: true, firstMovement: true })).toContain("returns to base");
+  });
+
+  it("puts finish task after arrived at DOP when a last-leg draft becomes overnight", () => {
+    const existing = [
+      { id: "a", label: "UK team on way to location" },
+      { id: "b", label: "UK team arrived PUP" },
+      { id: "c", label: "UK team on route to DOP" },
+      { id: "d", label: "UK team arrived at DOP" },
+      { id: "e", label: "UK team heading back to base" },
+      { id: "f", label: "UK team back at base" },
+    ];
+    const plan = planDraftEventSync(existing, false, { firstMovement: false });
+    expect(plan.inserts).toEqual([
+      { label: "UK team start task at PUP", sort_order: 0 },
+      { label: "UK team finish task", sort_order: 3 },
+    ]);
+    expect(plan.updates.find((u) => u.id === "d")?.sort_order).toBe(2);
+    expect(plan.updates.find((u) => u.id === "e")?.sort_order).toBeGreaterThan(3);
+    const merged = [
+      ...existing.map((row) => ({ ...row, sort_order: plan.updates.find((u) => u.id === row.id)!.sort_order })),
+      ...plan.inserts.map((row, i) => ({ id: `n${i}`, label: row.label, sort_order: row.sort_order })),
+    ];
+    const visible = sortEventsForLeg(
+      merged.filter((e) => !isHomeBaseEvent(e.label) && !isFirstMovementOnlyEvent(e.label)),
+      false,
+      { firstMovement: false },
+    ).map((e) => e.label);
+    expect(visible).toEqual([
+      "UK team start task at PUP",
+      "UK team on route to DOP",
+      "UK team arrived at DOP",
+      "UK team finish task",
+    ]);
+    expect(
+      pickVisibleTransitEvents(
+        [
+          ...merged,
+          { id: "dup", label: "UK team on route to DOP", sort_order: 1 },
+          { id: "old", label: "UK team on route to DoP", sort_order: 1 },
+        ],
+        false,
+        { firstMovement: false },
+      ).map((e) => e.label),
+    ).toEqual([
+      "UK team start task at PUP",
+      "UK team on route to DOP",
+      "UK team arrived at DOP",
+      "UK team finish task",
+    ]);
   });
 });
 
@@ -255,6 +371,56 @@ describe("journey copy and backlog", () => {
         partner: { ...partner, status: InvoiceStatus.InReview },
       }),
     ).toBe(false);
+    expect(canOfferCopySavedJourney(false).ok).toBe(false);
+    expect(canOfferCopySavedJourney(true)).toEqual({ ok: true });
+    expect(
+      canCopyJourneyToPartnerDraft({
+        actor: { id: "user-2", accountRole: AccountRole.Field },
+        from: { ...from, status: InvoiceStatus.Returned },
+        partner: { ...partner, status: InvoiceStatus.Returned },
+      }),
+    ).toBe(true);
+  });
+
+  it("copies a returned later-leg PUP onto the driver’s start card, not a leftover arrived PUP", () => {
+    const source = [
+      { label: "UK team arrived PUP", location: "Hotel", occurredAt: "2026-10-12T07:00:00Z", odometer: 10 },
+      { label: "UK team on route to DOP", location: "A1", occurredAt: "2026-10-12T08:00:00Z", odometer: 40 },
+      { label: "UK team arrived at DOP", location: "Studio", occurredAt: "2026-10-12T09:00:00Z", odometer: 80 },
+      { label: "UK team finish task", location: "Hotel", occurredAt: "2026-10-12T22:00:00Z", odometer: 90 },
+    ];
+    const dest = transitEventsForLeg(false, { firstMovement: false }).map((label) => ({
+      label,
+      location: null,
+      occurredAt: null,
+      odometer: null,
+    }));
+    const copied = applyJourneyCopy(dest, source);
+    expect(copied.map((e) => e.label)).toEqual([
+      "UK team start task at PUP",
+      "UK team on route to DOP",
+      "UK team arrived at DOP",
+      "UK team finish task",
+    ]);
+    expect(copied[0]).toMatchObject({ location: "Hotel", occurredAt: "2026-10-12T07:00:00Z", odometer: 10 });
+    expect(copied[1]).toMatchObject({ location: "A1", odometer: 40 });
+    expect(copied[3]).toMatchObject({ location: "Hotel", odometer: 90 });
+  });
+
+  it("copies start-at-PUP onto a first-movement driver’s arrived PUP", () => {
+    const source = [
+      { label: "UK team start task at PUP", location: "PUP", occurredAt: "2026-10-12T07:00:00Z", odometer: 1 },
+      { label: "UK team on route to DOP", location: "Road", occurredAt: "2026-10-12T08:00:00Z", odometer: 2 },
+    ];
+    const dest = [
+      { label: "UK team on way to location", location: null, occurredAt: null, odometer: null },
+      { label: "UK team arrived PUP", location: null, occurredAt: null, odometer: null },
+      { label: "UK team on route to DOP", location: null, occurredAt: null, odometer: null },
+    ];
+    const copied = applyJourneyCopy(dest, source);
+    expect(copied[0]).toMatchObject({ label: "UK team on way to location", location: "PUP", odometer: 1 });
+    expect(copied[1]).toMatchObject({ label: "UK team arrived PUP", location: "PUP", odometer: 1 });
+    expect(copied[2]).toMatchObject({ location: "Road", odometer: 2 });
   });
 
   it("lets the owner dismiss a leftover backlog draft after the job ended", () => {
@@ -342,6 +508,13 @@ describe("hours", () => {
     const grouped = groupInvoicesByShift([danaL2, alexL1, danaL1, other]);
     expect(grouped).toHaveLength(2);
     expect(grouped[0].legs.map((l) => l.leg)).toEqual([1, 2]);
+    expect(grouped[0].invoices.map((i) => i.tripLeg)).toEqual([1, 1, 2]);
+    const reversedDates = groupInvoicesByShift([
+      { ...danaL2, jobDate: "2026-10-09" },
+      { ...danaL1, jobDate: "2026-10-11" },
+    ]);
+    expect(reversedDates[0].invoices.map((i) => i.tripLeg)).toEqual([1, 2]);
+    expect(reversedDates[0].legs.map((l) => l.leg)).toEqual([1, 2]);
     expect(personDutyTotals([danaL1, danaL2, alexL1])).toEqual([
       { ownerKey: "alex", ownerName: "Alex", hours: 7, miles: 90 },
       { ownerKey: "dana", ownerName: "Dana", hours: 12.5, miles: 140 },

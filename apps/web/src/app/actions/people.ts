@@ -156,6 +156,9 @@ export async function updatePersonIdentity(
       return { ok: false, error: "Run SQL 0017 so name and email can be saved." };
     }
 
+    await service.from("invoices").update({ owner_name: fullName }).eq("owner_id", userId);
+    await service.from("invoices").update({ counterpart_name: fullName }).eq("counterpart_id", userId);
+
     await service.from("audit_log").insert({
       actor_id: user.id,
       action: "update_person_identity",
@@ -165,6 +168,7 @@ export async function updatePersonIdentity(
     revalidatePath("/people");
     revalidatePath("/trips");
     revalidatePath("/invoices");
+    revalidatePath("/exports");
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof AuthError || e instanceof Error ? e.message : "Could not update this person." };

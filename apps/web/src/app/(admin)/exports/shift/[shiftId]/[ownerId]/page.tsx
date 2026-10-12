@@ -1,8 +1,9 @@
 import {
+  compareShiftLegOrder,
   displayInvoiceTitle,
   formatJobDate,
   hoursFromEvents,
-  isHomeBaseEvent,
+  pickVisibleTransitEvents,
   milesFromEvents,
   personDutyTotals,
   shiftLabel,
@@ -21,10 +22,11 @@ function pounds(amount: number): string {
 function hoursMiles(inv: {
   events: { occurred_at: string | null; odometer: number | null; label: string }[];
   include_home_base?: boolean;
+  first_movement?: boolean;
 }) {
-  const events = inv.events.filter(
-    (e) => inv.include_home_base !== false || !isHomeBaseEvent(e.label) || Boolean(e.occurred_at) || e.odometer != null,
-  );
+  const events = pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
+    firstMovement: inv.first_movement !== false,
+  });
   return {
     hours: hoursFromEvents(events.map((e) => ({ occurredAt: e.occurred_at }))),
     miles: milesFromEvents(events.map((e) => ({ odometer: e.odometer }))),
@@ -50,11 +52,14 @@ export default async function ShiftInvoicePrintPage({
         reference: i.trip_reference ?? "",
       })),
     );
-  const rows = invoices.map((inv) => {
-    const { hours, miles } = hoursMiles(inv);
-    const expenseTotal = inv.no_expenses ? 0 : inv.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-    return { inv, hours, miles, pay: timePay(hours, inv.hourly_rate ?? null), expenseTotal };
-  });
+  const rows = invoices
+    .slice()
+    .sort((a, b) => compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }))
+    .map((inv) => {
+      const { hours, miles } = hoursMiles(inv);
+      const expenseTotal = inv.no_expenses ? 0 : inv.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      return { inv, hours, miles, pay: timePay(hours, inv.hourly_rate ?? null), expenseTotal };
+    });
   const totals = personDutyTotals(
     rows.map((r) => ({
       ownerKey: ownerId,
@@ -132,7 +137,7 @@ export default async function ShiftInvoicePrintPage({
             noExpenses={r.inv.no_expenses}
             hourlyRate={r.inv.hourly_rate}
             includeHomeBase={r.inv.include_home_base !== false}
-            firstMovement={(r.inv.trip_leg ?? 1) <= 1}
+            firstMovement={r.inv.first_movement !== false}
             variant="print"
           />
         </section>

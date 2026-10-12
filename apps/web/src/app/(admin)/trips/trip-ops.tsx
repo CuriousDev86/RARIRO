@@ -2,6 +2,7 @@
 
 import {
   assignmentOccupiesSeat,
+  canCloseShiftAsHistory,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   carJobStatus,
@@ -15,6 +16,7 @@ import {
 import { StatusPill } from "@/components/status-pill";
 import {
   assignSeat,
+  closeShift,
   closeTrip,
   createNextLeg,
   createTrip,
@@ -457,17 +459,38 @@ function ShiftBoard({
   const ordered = trips.slice().sort((a, b) => a.leg - b.leg);
   const shiftId = ordered[0]?.shift_id;
   const open = !shiftIsClosed(ordered);
+  const canCloseShift = canCloseShiftAsHistory(
+    ordered.map((t) => ({
+      status: t.status,
+      assignments: t.assignments.map((a) => ({ status: a.status })),
+    })),
+  );
   return (
     <section className="space-y-4 rounded-xl border border-[#243041] p-5">
-      <div>
-        <p className="text-xs uppercase tracking-wide text-[#c44b3c]">Shift</p>
-        <h2 className="mt-1 font-medium">
-          {shiftLabel(ordered.map((t) => ({ jobDate: t.job_date, leg: t.leg, reference: t.reference })))}
-        </h2>
-        <p className="mt-1 text-sm text-[#8b9aab]">
-          {ordered.length === 1 ? "One leg so far." : `${ordered.length} legs.`} Each has its own reference. Crew can
-          change between legs.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-xs uppercase tracking-wide text-[#c44b3c]">Shift</p>
+          <h2 className="mt-1 font-medium">
+            {shiftLabel(ordered.map((t) => ({ jobDate: t.job_date, leg: t.leg, reference: t.reference })))}
+          </h2>
+          <p className="mt-1 text-sm text-[#8b9aab]">
+            {ordered.length === 1 ? "One leg so far." : `${ordered.length} legs.`} Each has its own reference. Crew can
+            change between legs.
+          </p>
+        </div>
+        {open && shiftId && canCloseShift.ok ? (
+          <button
+            type="button"
+            className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
+            onClick={async () => {
+              const result = await closeShift(shiftId);
+              if (!result.ok) onError(result.error);
+              else onRefresh();
+            }}
+          >
+            Close shift
+          </button>
+        ) : null}
       </div>
       {ordered.map((trip, index) => {
         const prev = index > 0 ? ordered[index - 1] : null;
