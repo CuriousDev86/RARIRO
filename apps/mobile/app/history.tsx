@@ -9,7 +9,7 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell } from "../lib/field-nav";
 import { colors, ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -196,9 +196,10 @@ export default function HistoryScreen() {
   );
 
   return (
+    <FieldShell current="/history">
     <ScrollView
       style={ui.wrap}
-      contentContainerStyle={{ paddingBottom: 40 }}
+      contentContainerStyle={{ paddingBottom: 24 }}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -214,7 +215,7 @@ export default function HistoryScreen() {
       <Text style={ui.title}>Past jobs</Text>
       <Text style={ui.sub}>
         Finished duty grouped by shift: first-leg date through last, titled with the first-leg reference. Newest first.
-        When Admin prints your report it shows as Exported.
+        Open a shift to pick a report. When Admin prints your report it shows as Exported.
       </Text>
       {error ? <Text style={ui.error}>{error}</Text> : null}
       {groups.length === 0 ? <Text style={ui.sub}>No past jobs yet. Live work is on Your trips.</Text> : null}
@@ -223,7 +224,7 @@ export default function HistoryScreen() {
           const row = group.jobs[0];
           return row ? <PastJobCard key={row.id} row={row} /> : null;
         }
-        const open = openShifts[group.key] !== false;
+        const open = openShifts[group.key] === true;
         return (
           <View key={group.key} style={ui.card}>
             <Text style={ui.kicker}>Shift</Text>
@@ -244,7 +245,7 @@ export default function HistoryScreen() {
           </View>
         );
       })}
-      <FieldNav current="/history" />
     </ScrollView>
+    </FieldShell>
   );
 }

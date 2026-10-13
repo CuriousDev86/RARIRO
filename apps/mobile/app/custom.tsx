@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { createCustomInvoice } from "../lib/create-custom-invoice";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell, MoreLinks } from "../lib/field-nav";
 import { colors, ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -53,7 +53,8 @@ export default function CustomInvoiceScreen() {
   }
 
   return (
-    <ScrollView style={ui.wrap} contentContainerStyle={{ paddingBottom: 40 }}>
+    <FieldShell current="/custom">
+    <ScrollView style={ui.wrap} contentContainerStyle={{ paddingBottom: 24 }}>
       <Text style={ui.title}>Extra report</Text>
       <Text style={ui.sub}>
         Use this when the job is not on Your trips, or after you dismissed an unsent report. It still goes to the
@@ -114,8 +115,9 @@ export default function CustomInvoiceScreen() {
       <Pressable style={ui.button} onPress={onCreate} disabled={busy}>
         <Text style={ui.buttonText}>{busy ? "Creating…" : "Create draft"}</Text>
       </Pressable>
-      <FieldNav current="/custom" />
+      <MoreLinks current="/custom" />
     </ScrollView>
+    </FieldShell>
   );
 }
 

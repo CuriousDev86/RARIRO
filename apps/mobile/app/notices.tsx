@@ -3,7 +3,7 @@ import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { StatusBadge } from "../lib/status-badge";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell, MoreLinks } from "../lib/field-nav";
 import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -66,9 +66,10 @@ export default function NoticesScreen() {
   }
 
   return (
+    <FieldShell current="/notices">
     <ScrollView
       style={ui.wrap}
-      contentContainerStyle={{ paddingBottom: 40 }}
+      contentContainerStyle={{ paddingBottom: 24 }}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -96,8 +97,9 @@ export default function NoticesScreen() {
           <Text style={ui.cardBody}>{item.body}</Text>
         </Pressable>
       ))}
-      <FieldNav current="/notices" />
+      <MoreLinks current="/notices" />
     </ScrollView>
+    </FieldShell>
   );
 }
 

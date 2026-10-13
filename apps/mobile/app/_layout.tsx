@@ -1,9 +1,10 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 
 export default function RootLayout() {
   return (
-    <>
+    <SafeAreaProvider>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
@@ -20,11 +21,12 @@ export default function RootLayout() {
         <Stack.Screen name="profile" options={{ headerShown: false }} />
         <Stack.Screen name="history" options={{ headerShown: false }} />
         <Stack.Screen name="notices" options={{ headerShown: false }} />
+        <Stack.Screen name="more" options={{ headerShown: false }} />
         <Stack.Screen
           name="invoice/[assignmentId]"
           options={{ title: "Transit report", headerBackTitle: "Back" }}
         />
       </Stack>
-    </>
+    </SafeAreaProvider>
   );
 }

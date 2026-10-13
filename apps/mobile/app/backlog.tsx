@@ -10,7 +10,7 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell } from "../lib/field-nav";
 import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -122,9 +122,10 @@ export default function BacklogScreen() {
   }
 
   return (
+    <FieldShell current="/backlog">
     <ScrollView
       style={ui.wrap}
-      contentContainerStyle={{ paddingBottom: 40 }}
+      contentContainerStyle={{ paddingBottom: 24 }}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -171,8 +172,8 @@ export default function BacklogScreen() {
           <Text style={ui.buttonText}>Start an extra report</Text>
         </Pressable>
       </Link>
-      <FieldNav current="/backlog" />
     </ScrollView>
+    </FieldShell>
   );
 }
 

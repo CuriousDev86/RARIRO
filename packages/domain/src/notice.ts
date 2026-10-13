@@ -29,6 +29,7 @@ export function buildInvoiceNotice(
   kind: NoticeKind,
   invoiceLabel: string,
   reason?: string | null,
+  opts?: { shift?: boolean },
 ): { title: string; body: string; subject: string } {
   const label = invoiceLabel.trim() || "your transit report";
   if (kind === NoticeKind.InvoiceReturned) {
@@ -37,6 +38,13 @@ export function buildInvoiceNotice(
       title: "Report returned",
       subject: `RARIRO OPS: report returned — ${label}`,
       body: `${label} was returned. Update it and send it again.${why}`,
+    };
+  }
+  if (opts?.shift) {
+    return {
+      title: "Shift invoice exported",
+      subject: `RARIRO OPS: shift invoice exported — ${label}`,
+      body: `${label} has been printed as one shift invoice. You can see Exported on Past jobs.`,
     };
   }
   return {

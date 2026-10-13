@@ -9,7 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell, MoreLinks } from "../lib/field-nav";
 import { colors, ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -96,10 +96,11 @@ export default function ProfileScreen() {
   }
 
   return (
+    <FieldShell current="/profile">
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <ScrollView
         style={ui.wrap}
-        contentContainerStyle={{ paddingBottom: 40 }}
+        contentContainerStyle={{ paddingBottom: 24 }}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
@@ -129,12 +130,13 @@ export default function ProfileScreen() {
         <Pressable style={ui.button} onPress={save}>
           <Text style={ui.buttonText}>Save</Text>
         </Pressable>
-        <Pressable style={ui.navItem} hitSlop={8} onPress={logout}>
-          <Text style={ui.navItemText}>Log out</Text>
+        <Pressable style={ui.button} onPress={logout}>
+          <Text style={ui.buttonText}>Log out</Text>
         </Pressable>
-        <FieldNav current="/profile" />
+        <MoreLinks current="/profile" />
       </ScrollView>
     </KeyboardAvoidingView>
+    </FieldShell>
   );
 }
 

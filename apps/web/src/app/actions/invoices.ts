@@ -617,7 +617,10 @@ export async function deleteAdminInvoice(invoiceId: string): Promise<{ ok: true 
   }
 }
 
-export async function markInvoiceExported(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function markInvoiceExported(
+  invoiceId: string,
+  opts?: { notify?: boolean },
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const { supabase, user } = await requireAdmin();
     const { data: invoice } = await supabase
@@ -641,14 +644,16 @@ export async function markInvoiceExported(invoiceId: string): Promise<{ ok: true
       })
       .eq("id", invoiceId);
     if (error) return { ok: false, error: error.message };
-    await notifyInvoiceOwner({
-      supabase,
-      actorId: user.id,
-      ownerId: invoice.owner_id,
-      invoiceId,
-      invoiceLabel: invoice.title || invoice.trip_reference || "Transit report",
-      kind: NoticeKind.InvoiceExported,
-    }).catch(() => undefined);
+    if (opts?.notify !== false) {
+      await notifyInvoiceOwner({
+        supabase,
+        actorId: user.id,
+        ownerId: invoice.owner_id,
+        invoiceId,
+        invoiceLabel: invoice.title || invoice.trip_reference || "Transit report",
+        kind: NoticeKind.InvoiceExported,
+      }).catch(() => undefined);
+    }
     revalidatePath("/exports");
     revalidatePath("/invoices");
     return { ok: true };
@@ -661,6 +666,7 @@ export async function markShiftPersonExported(
   shiftId: string,
   ownerId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { supabase, user } = await requireAdmin();
   const { invoices, ready, error } = await getShiftPersonInvoices(shiftId, ownerId);
   if (error) return { ok: false, error };
   if (!ready) {
@@ -670,10 +676,30 @@ export async function markShiftPersonExported(
   if (exportable.length === 0) {
     return { ok: false, error: "Accept the reports on Invoices before printing the shift invoice." };
   }
-  for (const inv of exportable) {
-    if (inv.status === InvoiceStatus.Exported) continue;
-    const result = await markInvoiceExported(inv.id);
+  const pending = exportable.filter((i) => i.status !== InvoiceStatus.Exported);
+  for (const inv of pending) {
+    const result = await markInvoiceExported(inv.id, { notify: false });
     if (!result.ok) return result;
+  }
+  if (pending.length > 0) {
+    const label =
+      invoices[0]?.shift_label ||
+      shiftLabel(
+        invoices.map((i) => ({
+          jobDate: i.job_date,
+          leg: i.trip_leg || 1,
+          reference: i.trip_reference ?? "",
+        })),
+      );
+    await notifyInvoiceOwner({
+      supabase,
+      actorId: user.id,
+      ownerId,
+      invoiceId: pending[0]?.id ?? exportable[0].id,
+      invoiceLabel: label,
+      kind: NoticeKind.InvoiceExported,
+      shift: true,
+    }).catch(() => undefined);
   }
   return { ok: true };
 }

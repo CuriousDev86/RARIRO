@@ -40,4 +40,16 @@ describe("invoice notices", () => {
     expect(copy.title).toBe("Report exported");
     expect(copy.body).toContain("Exported");
   });
+
+  it("sends one shift-export notice titled with the duty, not each leg", () => {
+    const copy = buildInvoiceNotice(
+      NoticeKind.InvoiceExported,
+      "10/10/2026 – 11/10/2026 · Legs 1–2 · A1",
+      null,
+      { shift: true },
+    );
+    expect(copy.title).toBe("Shift invoice exported");
+    expect(copy.body).toContain("one shift invoice");
+    expect(copy.subject).toContain("A1");
+  });
 });

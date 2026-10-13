@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ensureDraftInvoice } from "../lib/ensure-draft-invoice";
 import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
-import { FieldNav } from "../lib/field-nav";
+import { FieldShell } from "../lib/field-nav";
 import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
 
@@ -240,9 +240,10 @@ export default function HomeScreen() {
   }
 
   return (
+    <FieldShell current="/home">
     <ScrollView
       style={ui.wrap}
-      contentContainerStyle={{ paddingBottom: 40 }}
+      contentContainerStyle={{ paddingBottom: 24 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#c44b3c" />}
     >
       {fullName ? <Text style={styles.hello}>Hey, {fullName}</Text> : <Text style={styles.hello}>Hey</Text>}
@@ -330,8 +331,8 @@ export default function HomeScreen() {
           </View>
         );
       })}
-      <FieldNav current="/home" />
     </ScrollView>
+    </FieldShell>
   );
 }
 

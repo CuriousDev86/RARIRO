@@ -16,9 +16,10 @@ export async function notifyInvoiceOwner(params: {
   invoiceLabel: string;
   kind: Kind;
   reason?: string | null;
+  shift?: boolean;
 }): Promise<void> {
   if (!canCreateInvoiceNotice({ id: params.actorId, accountRole: AccountRole.Admin })) return;
-  const copy = buildInvoiceNotice(params.kind, params.invoiceLabel, params.reason);
+  const copy = buildInvoiceNotice(params.kind, params.invoiceLabel, params.reason, { shift: params.shift });
   const { error } = await params.supabase.from("notices").insert({
     user_id: params.ownerId,
     invoice_id: params.invoiceId,
