@@ -17,6 +17,7 @@ function slice(inv: InvoiceListItem) {
       pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
         firstMovement: inv.first_movement !== false,
       }).map((e) => ({ occurredAt: e.occurred_at })),
+      inv.include_home_base === false ? inv.paid_until_occurred_at : null,
     ),
     miles: milesFromEvents(
       pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {

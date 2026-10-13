@@ -12,6 +12,8 @@ import {
   assignmentCommittedToSeat,
   assignmentOccupiesSeat,
   CarPosition,
+  compareHistoryNewestFirst,
+  compareShiftLegOrder,
   crewFullyCompleted,
   formatJobDate,
   TripStatus,
@@ -114,6 +116,97 @@ export function shiftLabel(trips: Pick<ShiftTrip, "jobDate" | "leg" | "reference
   const legs = ordered.length === 1 ? `Leg ${first.leg}` : `Legs ${first.leg}–${last.leg}`;
   const ref = first.reference?.trim();
   return ref ? `${dates} · ${legs} · ${ref}` : `${dates} · ${legs}`;
+}
+
+export type FieldPastJobSlice = {
+  id: string;
+  shiftId: string | null;
+  jobDate: string | null;
+  leg: number;
+  reference: string;
+};
+
+export type ShiftLegSummary = {
+  shiftId: string;
+  jobDate: string | null;
+  leg: number;
+  reference: string;
+};
+
+/**
+ * Past jobs for one person: multi-leg shifts become one group labelled with
+ * the first-leg reference and the first→last dates. Inner jobs stay first→last
+ * for that person only. One-leg jobs and custom reports stay flat.
+ */
+export function groupFieldPastJobs<T extends FieldPastJobSlice>(
+  jobs: T[],
+  shiftLegs: ShiftLegSummary[] = [],
+): Array<{
+  key: string;
+  shiftId: string | null;
+  label: string;
+  multiLeg: boolean;
+  shiftLegCount: number;
+  jobs: T[];
+}> {
+  const legsByShift = new Map<string, ShiftLegSummary[]>();
+  for (const leg of shiftLegs) {
+    const list = legsByShift.get(leg.shiftId) ?? [];
+    list.push(leg);
+    legsByShift.set(leg.shiftId, list);
+  }
+  for (const list of legsByShift.values()) {
+    list.sort((a, b) => a.leg - b.leg);
+  }
+
+  const byKey = new Map<string, T[]>();
+  for (const job of jobs) {
+    const key = job.shiftId ?? `solo:${job.id}`;
+    const list = byKey.get(key) ?? [];
+    list.push(job);
+    byKey.set(key, list);
+  }
+
+  return [...byKey.entries()]
+    .map(([key, list]) => {
+      const ordered = list.slice().sort((a, b) =>
+        compareShiftLegOrder({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg }),
+      );
+      const shiftId = ordered[0]?.shiftId ?? null;
+      const allLegs = shiftId ? (legsByShift.get(shiftId) ?? []) : [];
+      const labelSource = allLegs.length > 0 ? allLegs : ordered;
+      const last = labelSource[labelSource.length - 1];
+      return {
+        key,
+        shiftId,
+        label: shiftLabel(
+          labelSource.map((row) => ({
+            jobDate: row.jobDate,
+            leg: row.leg,
+            reference: row.reference,
+          })),
+        ),
+        multiLeg: labelSource.length > 1,
+        shiftLegCount: labelSource.length,
+        jobs: ordered,
+        sortJobDate: last?.jobDate ?? null,
+        sortLeg: last?.leg ?? 0,
+      };
+    })
+    .sort((a, b) =>
+      compareHistoryNewestFirst(
+        { jobDate: a.sortJobDate, leg: a.sortLeg },
+        { jobDate: b.sortJobDate, leg: b.sortLeg },
+      ),
+    )
+    .map((group) => ({
+      key: group.key,
+      shiftId: group.shiftId,
+      label: group.label,
+      multiLeg: group.multiLeg,
+      shiftLegCount: group.shiftLegCount,
+      jobs: group.jobs,
+    }));
 }
 
 export type CarTransitLayout = {

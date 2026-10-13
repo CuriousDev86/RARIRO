@@ -117,7 +117,7 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
                   </p>
                 }
               >
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} />
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
                 <div className="mt-4 flex flex-wrap items-start gap-3">
                   <button
                     type="button"
@@ -162,7 +162,7 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
                 }
               >
                 {inv.return_reason ? <p className="mb-3 text-sm text-[#f0a090]">{inv.return_reason}</p> : null}
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} />
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
               </InvoiceBanner>
             ))}
           </ul>
@@ -191,7 +191,7 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
                   </p>
                 }
               >
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} />
+                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
               </InvoiceBanner>
             )}
           />
@@ -222,7 +222,7 @@ export function StaffDrafts({ invoices }: { invoices: InvoiceListItem[] }) {
             onToggle={() => setOpenIds((ids) => (ids.includes(inv.id) ? ids.filter((id) => id !== inv.id) : [...ids, inv.id]))}
             summary={<p className="mt-1 text-sm text-[#8b9aab]">{inv.owner_name}</p>}
           >
-            <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} />
+            <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
           </InvoiceBanner>
         )}
       />

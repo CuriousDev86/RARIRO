@@ -10,6 +10,7 @@ import {
   carTransitLayout,
   continuingUserIds,
   groupByShiftId,
+  groupFieldPastJobs,
   nextShiftLeg,
   shiftIsClosed,
   shiftLabel,
@@ -88,6 +89,41 @@ describe("shift legs", () => {
         { jobDate: "2026-10-11", leg: 2, reference: "B" },
       ]),
     ).toBe("10/10/2026 – 11/10/2026 · Legs 1–2 · A");
+  });
+
+  it("groups a field user’s past jobs by shift using the first-leg reference", () => {
+    const groups = groupFieldPastJobs(
+      [
+        { id: "j2", shiftId: "s1", jobDate: "2026-10-11", leg: 2, reference: "B" },
+        { id: "j1", shiftId: "s1", jobDate: "2026-10-10", leg: 1, reference: "A" },
+        { id: "j3", shiftId: "s2", jobDate: "2026-10-12", leg: 1, reference: "C" },
+        { id: "custom", shiftId: null, jobDate: "2026-10-09", leg: 0, reference: "Custom" },
+      ],
+      [
+        { shiftId: "s1", jobDate: "2026-10-10", leg: 1, reference: "A" },
+        { shiftId: "s1", jobDate: "2026-10-11", leg: 2, reference: "B" },
+        { shiftId: "s2", jobDate: "2026-10-12", leg: 1, reference: "C" },
+      ],
+    );
+    expect(groups.map((g) => g.key)).toEqual(["s2", "s1", "solo:custom"]);
+    expect(groups[0]).toMatchObject({ multiLeg: false, label: "12/10/2026 · Leg 1 · C" });
+    expect(groups[1].label).toBe("10/10/2026 – 11/10/2026 · Legs 1–2 · A");
+    expect(groups[1].multiLeg).toBe(true);
+    expect(groups[1].jobs.map((j) => j.leg)).toEqual([1, 2]);
+  });
+
+  it("keeps the shift’s first-leg reference when the user only finished a later leg", () => {
+    const groups = groupFieldPastJobs(
+      [{ id: "j2", shiftId: "s1", jobDate: "2026-10-11", leg: 2, reference: "B" }],
+      [
+        { shiftId: "s1", jobDate: "2026-10-10", leg: 1, reference: "A" },
+        { shiftId: "s1", jobDate: "2026-10-11", leg: 2, reference: "B" },
+      ],
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].label).toBe("10/10/2026 – 11/10/2026 · Legs 1–2 · A");
+    expect(groups[0].jobs.map((j) => j.id)).toEqual(["j2"]);
+    expect(groups[0].shiftLegCount).toBe(2);
   });
 
   it("lets the crew accept the next leg early, but not start it until the previous leg is completed", () => {

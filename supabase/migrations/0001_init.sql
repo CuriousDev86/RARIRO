@@ -305,6 +305,48 @@ $$;
 revoke all on function public.shift_previous_legs_done(uuid) from public, anon;
 grant execute on function public.shift_previous_legs_done(uuid) to authenticated;
 
+-- Field RLS cannot read unassigned legs. Past jobs still need the first-leg
+-- reference. Definer + row_security off avoids trips-policy recursion.
+create or replace function public.shifts_leg_summaries(p_shift_ids uuid[])
+returns table (
+  shift_id uuid,
+  trip_id uuid,
+  leg integer,
+  job_date date,
+  reference text,
+  route text
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+set row_security = off
+as $$
+begin
+  if p_shift_ids is null or cardinality(p_shift_ids) = 0 then
+    return;
+  end if;
+  return query
+  select t.shift_id, t.id, t.leg, t.job_date, t.reference, t.route
+  from public.trips t
+  where t.shift_id = any (p_shift_ids)
+    and (
+      public.is_admin()
+      or exists (
+        select 1
+        from public.assignments a
+        join public.trips assigned on assigned.id = a.trip_id
+        where a.user_id = (select auth.uid())
+          and assigned.shift_id = t.shift_id
+      )
+    )
+  order by t.shift_id, t.leg;
+end;
+$$;
+
+revoke all on function public.shifts_leg_summaries(uuid[]) from public, anon;
+grant execute on function public.shifts_leg_summaries(uuid[]) to authenticated;
+
 create or replace function public.trip_is_last_shift_leg(p_trip_id uuid)
 returns boolean
 language sql

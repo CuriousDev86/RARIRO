@@ -23,6 +23,7 @@ import {
   nextStatusAfterExport,
   personShiftInvoiceReady,
   shiftLabel,
+  stayOutPaidUntilOccurredAt,
   tripIsLastShiftLeg,
   carTransitLayout,
   CarPosition,
@@ -59,6 +60,7 @@ export type InvoiceListItem = {
   events: { id?: string; label: string; location: string | null; occurred_at: string | null; odometer: number | null }[];
   expenses: { id?: string; details: string; location: string | null; occurred_at: string | null; amount: number }[];
   exported_at?: string | null;
+  paid_until_occurred_at?: string | null;
 };
 
 type InvoiceRow = Omit<InvoiceListItem, "events" | "expenses">;
@@ -233,8 +235,72 @@ async function applyLiveProfileNames(
   }));
 }
 
+async function attachStayOutPaidUntil(
+  supabase: SupabaseClient,
+  invoices: InvoiceListItem[],
+): Promise<InvoiceListItem[]> {
+  const stayOut = invoices.filter((i) => i.include_home_base === false && i.owner_id && i.shift_id);
+  if (stayOut.length === 0) {
+    return invoices.map((i) => ({ ...i, paid_until_occurred_at: null }));
+  }
+  const shiftIds = [...new Set(stayOut.map((i) => i.shift_id!))];
+  const ownerIds = [...new Set(stayOut.map((i) => i.owner_id!))];
+  const { data: trips } = await supabase.from("trips").select("id, shift_id, job_date, leg").in("shift_id", shiftIds);
+  const tripIds = (trips ?? []).map((t) => t.id);
+  if (tripIds.length === 0) return invoices.map((i) => ({ ...i, paid_until_occurred_at: null }));
+  const { data: sibs } = await supabase
+    .from("invoices")
+    .select("id, owner_id, trip_id, job_date, trip_leg")
+    .in("trip_id", tripIds)
+    .in("owner_id", ownerIds)
+    .is("backlog_dismissed_at", null);
+  const sibIds = (sibs ?? []).map((s) => s.id);
+  const { data: events } = sibIds.length
+    ? await supabase.from("invoice_events").select("invoice_id, label, occurred_at").in("invoice_id", sibIds)
+    : { data: [] as { invoice_id: string; label: string; occurred_at: string | null }[] };
+  const eventsByInv = new Map<string, { label: string; occurred_at: string | null }[]>();
+  for (const e of events ?? []) {
+    const list = eventsByInv.get(e.invoice_id) ?? [];
+    list.push({ label: e.label, occurred_at: e.occurred_at });
+    eventsByInv.set(e.invoice_id, list);
+  }
+  const tripById = Object.fromEntries((trips ?? []).map((t) => [t.id, t]));
+  const reportsByOwnerShift = new Map<
+    string,
+    { jobDate: string | null; tripLeg: number | null; events: { label: string; occurred_at: string | null }[] }[]
+  >();
+  for (const s of sibs ?? []) {
+    const trip = s.trip_id ? tripById[s.trip_id] : undefined;
+    const shiftId = trip?.shift_id;
+    if (!shiftId) continue;
+    const key = `${s.owner_id}:${shiftId}`;
+    const list = reportsByOwnerShift.get(key) ?? [];
+    list.push({
+      jobDate: s.job_date ?? trip?.job_date ?? null,
+      tripLeg: s.trip_leg ?? trip?.leg ?? null,
+      events: eventsByInv.get(s.id) ?? [],
+    });
+    reportsByOwnerShift.set(key, list);
+  }
+  return invoices.map((i) => {
+    const key = i.owner_id && i.shift_id ? `${i.owner_id}:${i.shift_id}` : "";
+    return {
+      ...i,
+      paid_until_occurred_at: stayOutPaidUntilOccurredAt({
+        includeHomeBase: i.include_home_base !== false,
+        jobDate: i.job_date,
+        tripLeg: i.trip_leg,
+        laterReports: reportsByOwnerShift.get(key) ?? [],
+      }),
+    };
+  });
+}
+
 async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
-  return attachShiftIds(supabase, await applyLiveProfileNames(supabase, await attachBodies(supabase, rows)));
+  return attachStayOutPaidUntil(
+    supabase,
+    await attachShiftIds(supabase, await applyLiveProfileNames(supabase, await attachBodies(supabase, rows))),
+  );
 }
 
 const invoiceSelect =

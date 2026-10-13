@@ -38,6 +38,7 @@ export function InvoiceBody({
   variant = "admin",
   includeHomeBase = true,
   firstMovement = true,
+  paidUntilOccurredAt = null,
 }: {
   events: InvoiceEventView[];
   expenses: InvoiceExpenseView[];
@@ -46,6 +47,7 @@ export function InvoiceBody({
   variant?: "admin" | "print";
   includeHomeBase?: boolean;
   firstMovement?: boolean;
+  paidUntilOccurredAt?: string | null;
 }) {
   const visible = pickVisibleTransitEvents(
     events,
@@ -53,7 +55,11 @@ export function InvoiceBody({
     { firstMovement },
     (e) => Boolean(e.occurred_at) || e.odometer != null,
   );
-  const hours = hoursFromEvents(visible.map((e) => ({ occurredAt: e.occurred_at })));
+  const paidUntil = includeHomeBase ? null : paidUntilOccurredAt;
+  const hours = hoursFromEvents(
+    visible.map((e) => ({ occurredAt: e.occurred_at })),
+    paidUntil,
+  );
   const miles = milesFromEvents(visible.map((e) => ({ odometer: e.odometer })));
   const km = kmFromEvents(visible.map((e) => ({ odometer: e.odometer })));
   const rate = hourlyRate == null || hourlyRate === undefined ? null : Number(hourlyRate);
@@ -95,6 +101,9 @@ export function InvoiceBody({
             .filter(Boolean)
             .join(" · ")}
         </p>
+      ) : null}
+      {paidUntil ? (
+        <p className={muted}>Includes time until next start at PUP {clock(paidUntil)}</p>
       ) : null}
       {noExpenses ? (
         <p className={muted}>No expenses</p>

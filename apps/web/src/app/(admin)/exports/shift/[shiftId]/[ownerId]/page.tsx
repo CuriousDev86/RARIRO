@@ -50,12 +50,16 @@ function hoursMiles(inv: {
   events: { occurred_at: string | null; odometer: number | null; label: string }[];
   include_home_base?: boolean;
   first_movement?: boolean;
+  paid_until_occurred_at?: string | null;
 }) {
   const events = pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
     firstMovement: inv.first_movement !== false,
   });
   return {
-    hours: hoursFromEvents(events.map((e) => ({ occurredAt: e.occurred_at }))),
+    hours: hoursFromEvents(
+      events.map((e) => ({ occurredAt: e.occurred_at })),
+      inv.include_home_base === false ? inv.paid_until_occurred_at : null,
+    ),
     miles: milesFromEvents(events.map((e) => ({ odometer: e.odometer }))),
   };
 }
@@ -176,6 +180,7 @@ export default async function ShiftInvoicePrintPage({
             hourlyRate={r.inv.hourly_rate}
             includeHomeBase={r.inv.include_home_base !== false}
             firstMovement={r.inv.first_movement !== false}
+            paidUntilOccurredAt={r.inv.paid_until_occurred_at}
             variant="print"
           />
         </section>

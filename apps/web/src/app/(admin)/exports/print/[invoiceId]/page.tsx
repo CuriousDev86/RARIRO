@@ -49,6 +49,7 @@ export default async function ExportPrintPage({ params }: { params: Promise<{ in
         hourlyRate={invoice.hourly_rate}
         includeHomeBase={invoice.include_home_base !== false}
         firstMovement={invoice.first_movement !== false}
+        paidUntilOccurredAt={invoice.paid_until_occurred_at}
         variant="print"
       />
       <p className="mt-10 border-t border-black/20 pt-4 text-sm text-neutral-700">

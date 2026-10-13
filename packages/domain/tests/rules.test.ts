@@ -30,6 +30,7 @@ import {
   formatDutyTotals,
   groupInvoicesByShift,
   hoursFromEvents,
+  stayOutPaidUntilOccurredAt,
   invoiceFillGuide,
   shouldWarnCarLayoutChange,
   shouldWarnLastLegBecameOvernight,
@@ -485,6 +486,57 @@ describe("hours", () => {
     ).toBe(9.08);
     expect(timePay(9.08, 18)).toBe(163.44);
     expect(timePay(9.08, null)).toBeNull();
+  });
+
+  it("keeps a stay-out report on the clock until the next start at PUP", () => {
+    const finish = "2026-10-10T22:00:00Z";
+    const nextPup = "2026-10-11T07:30:00Z";
+    expect(
+      hoursFromEvents(
+        [
+          { occurredAt: "2026-10-10T08:00:00Z" },
+          { occurredAt: finish },
+        ],
+        nextPup,
+      ),
+    ).toBe(23.5);
+    expect(
+      hoursFromEvents(
+        [
+          { occurredAt: "2026-10-10T08:00:00Z" },
+          { occurredAt: finish },
+        ],
+        null,
+      ),
+    ).toBe(14);
+    expect(
+      stayOutPaidUntilOccurredAt({
+        includeHomeBase: false,
+        jobDate: "2026-10-10",
+        tripLeg: 1,
+        laterReports: [
+          {
+            jobDate: "2026-10-11",
+            tripLeg: 2,
+            events: [{ label: "UK team start task at PUP", occurred_at: nextPup }],
+          },
+        ],
+      }),
+    ).toBe(nextPup);
+    expect(
+      stayOutPaidUntilOccurredAt({
+        includeHomeBase: true,
+        jobDate: "2026-10-10",
+        tripLeg: 1,
+        laterReports: [
+          {
+            jobDate: "2026-10-11",
+            tripLeg: 2,
+            events: [{ label: "UK team start task at PUP", occurredAt: nextPup }],
+          },
+        ],
+      }),
+    ).toBeNull();
   });
 
   it("counts miles from first to last odometer reading, and km only for export", () => {

@@ -5,7 +5,8 @@
  * The Word-style pack is a "transit report"; review/pay status is the invoice.
  *
  * Owner is always listed first. Lead/rear car titles come from the trip
- * (one-car trips only show Rear). Hours = first event time → last event time.
+ * (one-car trips only show Rear). Hours = first event time → last event time,
+ * and on a stay-out report through the next start at PUP when that stamp exists.
  *
  * Pay: hours × the owner’s hourly rate (set by admin on People). Mileage photos
  * are not used.
@@ -108,9 +109,11 @@ export const JOURNEY_TRANSIT_EVENTS = [
   "UK team arrived at DOP",
 ] as const;
 
+export const START_TASK_AT_PUP_EVENT = "UK team start task at PUP";
+
 /** Later legs already start at the overnight PUP — not “on the way to location”. */
 export const LATER_LEG_JOURNEY_EVENTS = [
-  "UK team start task at PUP",
+  START_TASK_AT_PUP_EVENT,
   "UK team on route to DOP",
   "UK team arrived at DOP",
 ] as const;
@@ -140,7 +143,7 @@ export function normalizeTransitLabel(label: string): string {
 export const JOURNEY_COPY_START_LABELS = [
   "UK team on way to location",
   "UK team arrived PUP",
-  "UK team start task at PUP",
+  START_TASK_AT_PUP_EVENT,
 ] as const;
 
 export function journeyCopyFamily(label: string): string {
@@ -460,9 +463,63 @@ export function crewDisplayOrder(invoice: Pick<Invoice, "ownerName" | "ownerRole
   };
 }
 
-export function hoursFromEvents(events: Pick<InvoiceEvent, "occurredAt">[]): number | null {
+export function eventOccurredAt(event: {
+  occurredAt?: string | null;
+  occurred_at?: string | null;
+}): string | null {
+  return event.occurredAt ?? event.occurred_at ?? null;
+}
+
+export function startTaskAtPupOccurredAt(
+  events: Array<{ label: string; occurredAt?: string | null; occurred_at?: string | null }>,
+): string | null {
+  for (const event of events) {
+    if (normalizeTransitLabel(event.label) !== START_TASK_AT_PUP_EVENT) continue;
+    const stamp = eventOccurredAt(event);
+    if (stamp) return stamp;
+  }
+  return null;
+}
+
+/**
+ * Stay-out reports stay on the clock until the same person starts the next
+ * sequential task at PUP. Return-to-base reports ignore later stamps.
+ */
+export function stayOutPaidUntilOccurredAt(params: {
+  includeHomeBase: boolean;
+  jobDate: string | null;
+  tripLeg: number | null;
+  laterReports: Array<{
+    jobDate: string | null;
+    tripLeg: number | null;
+    events: Array<{ label: string; occurredAt?: string | null; occurred_at?: string | null }>;
+  }>;
+}): string | null {
+  if (params.includeHomeBase) return null;
+  const next = params.laterReports
+    .filter(
+      (report) =>
+        compareShiftLegOrder(
+          { jobDate: params.jobDate, leg: params.tripLeg },
+          { jobDate: report.jobDate, leg: report.tripLeg },
+        ) < 0,
+    )
+    .sort((a, b) =>
+      compareShiftLegOrder(
+        { jobDate: a.jobDate, leg: a.tripLeg },
+        { jobDate: b.jobDate, leg: b.tripLeg },
+      ),
+    )[0];
+  return next ? startTaskAtPupOccurredAt(next.events) : null;
+}
+
+export function hoursFromEvents(
+  events: Array<{ occurredAt?: string | null; occurred_at?: string | null }>,
+  paidUntilOccurredAt?: string | null,
+): number | null {
   const times = events
-    .map((e) => e.occurredAt)
+    .map((e) => eventOccurredAt(e))
+    .concat(paidUntilOccurredAt ? [paidUntilOccurredAt] : [])
     .filter((t): t is string => Boolean(t))
     .map((t) => Date.parse(t))
     .filter((n) => !Number.isNaN(n))

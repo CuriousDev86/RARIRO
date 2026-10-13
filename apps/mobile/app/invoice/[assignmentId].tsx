@@ -5,9 +5,11 @@ import {
   canOfferCopySavedJourney,
   canSubmitForReview,
   combineEventDateTime,
+  compareShiftLegOrder,
   displayInvoiceTitle,
   formatJobDate,
   hoursFromEvents,
+  stayOutPaidUntilOccurredAt,
   invoiceFillGuide,
   isFinishTaskEvent,
   isHomeBaseEvent,
@@ -79,6 +81,57 @@ function snapshotString(value: unknown): string | null {
   return JSON.stringify(value);
 }
 
+async function loadStayOutPaidUntil(params: {
+  includeHomeBase: boolean;
+  tripId: string;
+  ownerId: string;
+  jobDate: string | null;
+  tripLeg: number | null;
+}): Promise<string | null> {
+  if (params.includeHomeBase) return null;
+  const { data: trip } = await supabase
+    .from("trips")
+    .select("shift_id, job_date, leg")
+    .eq("id", params.tripId)
+    .maybeSingle();
+  if (!trip?.shift_id) return null;
+  const { data: shiftTrips } = await supabase
+    .from("trips")
+    .select("id, job_date, leg")
+    .eq("shift_id", trip.shift_id);
+  const laterTrips = (shiftTrips ?? []).filter(
+    (t) =>
+      compareShiftLegOrder({ jobDate: trip.job_date, leg: trip.leg }, { jobDate: t.job_date, leg: t.leg }) < 0,
+  );
+  if (laterTrips.length === 0) return null;
+  const { data: sibs } = await supabase
+    .from("invoices")
+    .select("id, trip_id, job_date, trip_leg")
+    .eq("owner_id", params.ownerId)
+    .in(
+      "trip_id",
+      laterTrips.map((t) => t.id),
+    );
+  const sibIds = (sibs ?? []).map((s) => s.id);
+  const { data: events } = sibIds.length
+    ? await supabase.from("invoice_events").select("invoice_id, label, occurred_at").in("invoice_id", sibIds)
+    : { data: [] as { invoice_id: string; label: string; occurred_at: string | null }[] };
+  const tripById = Object.fromEntries(laterTrips.map((t) => [t.id, t]));
+  return stayOutPaidUntilOccurredAt({
+    includeHomeBase: false,
+    jobDate: params.jobDate ?? trip.job_date,
+    tripLeg: params.tripLeg ?? trip.leg,
+    laterReports: (sibs ?? []).map((s) => {
+      const next = s.trip_id ? tripById[s.trip_id] : undefined;
+      return {
+        jobDate: s.job_date ?? next?.job_date ?? null,
+        tripLeg: s.trip_leg ?? next?.leg ?? null,
+        events: (events ?? []).filter((e) => e.invoice_id === s.id),
+      };
+    }),
+  });
+}
+
 export default function InvoiceScreen() {
   const { assignmentId } = useLocalSearchParams<{ assignmentId: string }>();
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
@@ -107,6 +160,7 @@ export default function InvoiceScreen() {
   const shapeReady = useRef(false);
   const shapePromptOpen = useRef(false);
   const [savedDraft, setSavedDraft] = useState(false);
+  const [paidUntilOccurredAt, setPaidUntilOccurredAt] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -219,6 +273,15 @@ export default function InvoiceScreen() {
         await ensureDraftInvoice(invoice.assignment_id, uid);
       }
       setTripId(invoice.trip_id);
+      setPaidUntilOccurredAt(
+        await loadStayOutPaidUntil({
+          includeHomeBase: ctx.includeHomeBase,
+          tripId: invoice.trip_id,
+          ownerId: uid,
+          jobDate: invoice.job_date,
+          tripLeg: invoice.trip_leg ?? ctx.leg,
+        }),
+      );
     } else {
       tripLegRef.current = invoice.trip_leg ?? 1;
       includeHomeBaseRef.current = true;
@@ -233,6 +296,7 @@ export default function InvoiceScreen() {
         }),
       );
       setTripId(null);
+      setPaidUntilOccurredAt(null);
     }
     const { data: ev } = await supabase
       .from("invoice_events")
@@ -437,7 +501,11 @@ export default function InvoiceScreen() {
       return;
     }
     setSavedDraft(true);
-    setMessage("Draft saved. You can copy this journey onto the driver’s report.");
+    setMessage(
+      ownerRole === TripRole.Passenger
+        ? "Draft saved. You can copy this journey onto the driver’s report."
+        : "Draft saved.",
+    );
   }
 
   async function saveToDriver() {
@@ -591,6 +659,7 @@ export default function InvoiceScreen() {
       const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
       return { occurredAt: stamp.ok ? stamp.iso : null };
     }),
+    includeHomeBase ? null : paidUntilOccurredAt,
   );
   const miles = milesFromEvents(visibleEvents.map((e) => ({ odometer: e.odometer })));
   const pay = timePay(hours, hourlyRate);
@@ -679,6 +748,9 @@ export default function InvoiceScreen() {
             .filter(Boolean)
             .join(" · ")}
         </Text>
+      ) : null}
+      {!includeHomeBase && paidUntilOccurredAt ? (
+        <Text style={ui.sub}>Includes time until next start at PUP.</Text>
       ) : null}
       <View style={styles.row}>
         <Text style={ui.sub}>No expenses</Text>
