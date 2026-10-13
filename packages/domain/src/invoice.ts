@@ -361,26 +361,6 @@ export function shouldWarnCarLayoutChange(params: {
   return false;
 }
 
-/** @deprecated Use shouldWarnCarLayoutChange. Kept for the old last-leg-only prompt. */
-export function shouldWarnLastLegBecameOvernight(params: {
-  tripLeg: number;
-  isLast: boolean;
-  hasFinishTask: boolean;
-  hasHomeBaseRows: boolean;
-  crewHadStartedOrAccepted: boolean;
-}): boolean {
-  if (params.tripLeg < 2) return false;
-  return shouldWarnCarLayoutChange({
-    includeHomeBase: params.isLast,
-    firstMovement: true,
-    hasFinishTask: params.hasFinishTask,
-    hasHomeBaseRows: params.hasHomeBaseRows,
-    hasOnWay: true,
-    hasStartAtPuP: false,
-    crewHadStartedOrAccepted: params.crewHadStartedOrAccepted,
-  });
-}
-
 export function carLayoutChangeNotice(params: {
   includeHomeBase: boolean;
   firstMovement: boolean;
@@ -396,10 +376,6 @@ export function carLayoutChangeNotice(params: {
     return "This car returns to base on this report (a partner is not on the next sequential leg). Fill on the way through back at base. Times you already entered stay.";
   }
   return "This car returns to base after this movement. Fill from start task at PUP through back at base. Times you already entered stay.";
-}
-
-export function shiftShapeChangeNotice(params: { nextReference?: string | null }): string {
-  return carLayoutChangeNotice({ includeHomeBase: false, firstMovement: true, nextReference: params.nextReference });
 }
 
 export function defaultInvoiceTitle(params: {

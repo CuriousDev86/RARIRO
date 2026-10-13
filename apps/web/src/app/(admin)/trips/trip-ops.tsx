@@ -277,7 +277,7 @@ export function TripOps({
   const [showClosed, setShowClosed] = useState(false);
   const shifts = groupByShiftId(trips.map((t) => ({ ...t, shiftId: t.shift_id })));
   const openShifts = shifts.filter((g) => !shiftIsClosed(g.trips)).slice().reverse();
-  const [showNewShift, setShowNewShift] = useState(() => openShifts.length === 0);
+  const [showNewShift, setShowNewShift] = useState(false);
   const closedShifts = shifts.filter((g) => shiftIsClosed(g.trips));
 
   const fieldOptions = useMemo(
@@ -338,7 +338,7 @@ export function TripOps({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-medium">New shift — Leg 1</h2>
-            <p className="mt-1 text-sm text-[#8b9aab]">Hide it when you are working through open shifts.</p>
+            <p className="mt-1 text-sm text-[#8b9aab]">Show it when you need to create Leg 1.</p>
           </div>
           <button
             type="button"
@@ -482,7 +482,7 @@ function ShiftBoard({
   onError: (message: string | null) => void;
   onRefresh: () => void;
 }) {
-  const [showLegs, setShowLegs] = useState(true);
+  const [showLegs, setShowLegs] = useState(false);
   const ordered = trips.slice().sort((a, b) => a.leg - b.leg);
   const shiftId = ordered[0]?.shift_id;
   const open = !shiftIsClosed(ordered);

@@ -7,6 +7,7 @@ import { InvoiceStatusBadge, StatusBadge } from "../lib/status-badge";
 import { FieldShell } from "../lib/field-nav";
 import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
+import { countUnreadNotices } from "../lib/unread-notices";
 
 type Row = {
   id: string;
@@ -79,8 +80,7 @@ export default function HomeScreen() {
       ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
       : { data: [] as { assignment_id: string; status: string }[] };
     let invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
-    const unread = await supabase.from("notices").select("id", { count: "exact", head: true }).eq("user_id", uid).is("read_at", null);
-    setUnreadNotices(unread.error ? 0 : unread.count ?? 0);
+    setUnreadNotices(await countUnreadNotices(uid));
     const tripCrewIds = [...new Set(list.map((r) => r.trip_id))];
     const { data: crew } = tripCrewIds.length
       ? await supabase.from("assignments").select("id, trip_id, car_id, status").in("trip_id", tripCrewIds)

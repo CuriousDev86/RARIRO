@@ -161,6 +161,7 @@ export default function InvoiceScreen() {
   const shapePromptOpen = useRef(false);
   const [savedDraft, setSavedDraft] = useState(false);
   const [paidUntilOccurredAt, setPaidUntilOccurredAt] = useState<string | null>(null);
+  const [driverCopyable, setDriverCopyable] = useState(false);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -212,6 +213,19 @@ export default function InvoiceScreen() {
     setLinkedAssignmentId(invoice.assignment_id);
     setStatus(invoice.status);
     setOwnerRole(invoice.owner_role);
+    if (invoice.owner_role === TripRole.Passenger && invoice.assignment_id) {
+      const { data: copyState, error: copyStateError } = await supabase.rpc("driver_journey_copy_state", {
+        p_from_invoice: invoice.id,
+      });
+      if (copyStateError || copyState == null) {
+        setDriverCopyable(true);
+      } else {
+        const parsed = (typeof copyState === "string" ? JSON.parse(copyState) : copyState) as { copyable?: boolean };
+        setDriverCopyable(parsed.copyable === true);
+      }
+    } else {
+      setDriverCopyable(false);
+    }
     setNoExpenses(invoice.no_expenses);
     const { data: liveProfile } = await supabase.from("profiles").select("full_name").eq("id", uid).maybeSingle();
     setHeader(`${liveProfile?.full_name?.trim() || invoice.owner_name} · ${invoice.trip_reference ?? ""}`);
@@ -255,20 +269,6 @@ export default function InvoiceScreen() {
           nextRoute: ctx.nextRoute,
         }),
       );
-      const { data: crewRows } = await supabase.from("assignments").select("status").eq("trip_id", invoice.trip_id);
-      const { data: existingEvents } = await supabase.from("invoice_events").select("label").eq("invoice_id", invoice.id);
-      const labels = (existingEvents ?? []).map((e) => e.label);
-      const warn = shouldWarnCarLayoutChange({
-        includeHomeBase: ctx.includeHomeBase,
-        firstMovement: ctx.firstMovement,
-        hasFinishTask: labels.some(isFinishTaskEvent),
-        hasHomeBaseRows: labels.some(isHomeBaseEvent),
-        hasOnWay: labels.some((l) => l === "UK team on way to location"),
-        hasStartAtPuP: labels.some((l) => normalizeTransitLabel(l) === "UK team start task at PUP"),
-        crewHadStartedOrAccepted: (crewRows ?? []).some(
-          (a) => a.status === "accepted" || a.status === "live" || a.status === "completed",
-        ),
-      });
       if (invoice.assignment_id) {
         await ensureDraftInvoice(invoice.assignment_id, uid);
       }
@@ -459,6 +459,7 @@ export default function InvoiceScreen() {
                 includeHomeBaseRef.current = ctx.includeHomeBase;
                 firstMovementRef.current = ctx.firstMovement;
                 await loadRef.current();
+                shapePromptOpen.current = false;
               })();
             },
           },
@@ -502,7 +503,7 @@ export default function InvoiceScreen() {
     }
     setSavedDraft(true);
     setMessage(
-      ownerRole === TripRole.Passenger
+      ownerRole === TripRole.Passenger && driverCopyable
         ? "Draft saved. You can copy this journey onto the driver’s report."
         : "Draft saved.",
     );
@@ -510,7 +511,7 @@ export default function InvoiceScreen() {
 
   async function saveToDriver() {
     if (!invoiceId) return;
-    const gate = canOfferCopySavedJourney(savedDraft);
+    const gate = canOfferCopySavedJourney(savedDraft, { driverCopyable });
     if (!gate.ok) {
       setMessageOk(false);
       setMessage(gate.reason);
@@ -867,15 +868,19 @@ export default function InvoiceScreen() {
           {isPassenger && linkedAssignmentId ? (
             <>
               <Pressable
-                style={[ui.secondary, !savedDraft || busy ? ui.buttonMuted : null]}
+                style={[ui.secondary, !driverCopyable || !savedDraft || busy ? ui.buttonMuted : null]}
                 onPress={saveToDriver}
-                disabled={!savedDraft || busy}
+                disabled={!driverCopyable || !savedDraft || busy}
               >
                 <Text style={ui.secondaryText}>
-                  {savedDraft ? "Copy saved times to the driver’s report" : "Save your draft to copy to the driver"}
+                  {driverCopyable && !savedDraft
+                    ? "Save your draft to copy to the driver"
+                    : "Copy saved times to the driver’s report"}
                 </Text>
               </Pressable>
-              {!savedDraft ? (
+              {!driverCopyable ? (
+                <Text style={ui.sub}>The driver has already sent their report. Copy cannot change it.</Text>
+              ) : !savedDraft ? (
                 <Text style={ui.sub}>
                   Save this report first. Copy then fills the driver’s matching journey in one press, including PUP.
                 </Text>

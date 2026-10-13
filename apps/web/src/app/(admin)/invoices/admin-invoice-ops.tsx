@@ -21,7 +21,7 @@ export function AdminInvoiceOps({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [openIds, setOpenIds] = useState<string[]>([]);
-  const [showCreate, setShowCreate] = useState(true);
+  const [showCreate, setShowCreate] = useState(false);
 
   async function onCreate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();

@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, ui } from "./ui";
 import { supabase } from "./supabase";
+import { countUnreadNotices } from "./unread-notices";
 
 export const FIELD_TABS = [
   { href: "/home", label: "Trips", a11y: "Your trips" },
@@ -36,12 +37,8 @@ function FieldTabBar({ current }: { current: FieldNavCurrent }) {
       void (async () => {
         const { data: session } = await supabase.auth.getSession();
         if (!session.session) return;
-        const { count } = await supabase
-          .from("notices")
-          .select("id", { count: "exact", head: true })
-          .eq("user_id", session.session.user.id)
-          .is("read_at", null);
-        if (!cancelled) setUnread(count ?? 0);
+        const count = await countUnreadNotices(session.session.user.id);
+        if (!cancelled) setUnread(count);
       })();
       return () => {
         cancelled = true;

@@ -202,7 +202,16 @@ export function canCopyJourneyToPartnerDraft(params: {
 }
 
 /** Passenger must Save draft first. Copy then uses that saved journey, not unsaved fields. */
-export function canOfferCopySavedJourney(savedDraft: boolean): { ok: true } | { ok: false; reason: string } {
+export function canOfferCopySavedJourney(
+  savedDraft: boolean,
+  opts?: { driverCopyable?: boolean },
+): { ok: true } | { ok: false; reason: string } {
+  if (opts?.driverCopyable === false) {
+    return {
+      ok: false,
+      reason: "The driver has already sent their report. Copy cannot change it.",
+    };
+  }
   if (!savedDraft) {
     return {
       ok: false,

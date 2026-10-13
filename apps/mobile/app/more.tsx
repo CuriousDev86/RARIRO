@@ -4,6 +4,7 @@ import { Pressable, ScrollView, Text } from "react-native";
 import { FieldShell, MoreLinks } from "../lib/field-nav";
 import { ui } from "../lib/ui";
 import { supabase } from "../lib/supabase";
+import { countUnreadNotices } from "../lib/unread-notices";
 
 export default function MoreScreen() {
   const [unread, setUnread] = useState(0);
@@ -17,12 +18,8 @@ export default function MoreScreen() {
           router.replace("/");
           return;
         }
-        const { count } = await supabase
-          .from("notices")
-          .select("id", { count: "exact", head: true })
-          .eq("user_id", session.session.user.id)
-          .is("read_at", null);
-        if (!cancelled) setUnread(count ?? 0);
+        const count = await countUnreadNotices(session.session.user.id);
+        if (!cancelled) setUnread(count);
       })();
       return () => {
         cancelled = true;

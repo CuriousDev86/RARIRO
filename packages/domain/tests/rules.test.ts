@@ -33,8 +33,6 @@ import {
   stayOutPaidUntilOccurredAt,
   invoiceFillGuide,
   shouldWarnCarLayoutChange,
-  shouldWarnLastLegBecameOvernight,
-  shiftShapeChangeNotice,
   carLayoutChangeNotice,
   personShiftInvoiceReady,
   isHomeBaseEvent,
@@ -243,33 +241,17 @@ describe("staff completeness", () => {
       invoiceFillGuide({ includeHomeBase: true, firstMovement: false, leg: 2, lastLeg: 2 }).kicker,
     ).toContain("going home");
     expect(
-      shouldWarnLastLegBecameOvernight({
-        tripLeg: 1,
-        isLast: false,
+      shouldWarnCarLayoutChange({
+        includeHomeBase: false,
+        firstMovement: true,
         hasFinishTask: false,
         hasHomeBaseRows: true,
-        crewHadStartedOrAccepted: true,
-      }),
-    ).toBe(false);
-    expect(
-      shouldWarnLastLegBecameOvernight({
-        tripLeg: 2,
-        isLast: false,
-        hasFinishTask: false,
-        hasHomeBaseRows: true,
+        hasOnWay: true,
+        hasStartAtPuP: false,
         crewHadStartedOrAccepted: true,
       }),
     ).toBe(true);
-    expect(
-      shouldWarnLastLegBecameOvernight({
-        tripLeg: 2,
-        isLast: false,
-        hasFinishTask: true,
-        hasHomeBaseRows: true,
-        crewHadStartedOrAccepted: true,
-      }),
-    ).toBe(false);
-    expect(shiftShapeChangeNotice({ nextReference: "A3" })).toContain("Finish task");
+    expect(carLayoutChangeNotice({ includeHomeBase: false, nextReference: "A3" })).toContain("Finish task");
     expect(
       shouldWarnCarLayoutChange({
         includeHomeBase: true,
@@ -376,6 +358,9 @@ describe("journey copy and backlog", () => {
     ).toBe(false);
     expect(canOfferCopySavedJourney(false).ok).toBe(false);
     expect(canOfferCopySavedJourney(true)).toEqual({ ok: true });
+    expect(canOfferCopySavedJourney(true, { driverCopyable: false }).ok).toBe(false);
+    expect(canOfferCopySavedJourney(true, { driverCopyable: false }).reason).toContain("already sent");
+    expect(canOfferCopySavedJourney(true, { driverCopyable: true })).toEqual({ ok: true });
     expect(
       canCopyJourneyToPartnerDraft({
         actor: { id: "user-2", accountRole: AccountRole.Field },
