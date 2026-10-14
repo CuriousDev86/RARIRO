@@ -17,6 +17,12 @@ type Item = {
   created_at: string;
 };
 
+function localDay(stamp: string): string {
+  const d = new Date(stamp);
+  if (Number.isNaN(d.getTime())) return stamp.slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 export default function NoticesScreen() {
   const [items, setItems] = useState<Item[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -92,7 +98,7 @@ export default function NoticesScreen() {
             <StatusBadge status={item.kind === NoticeKind.InvoiceExported ? "invoice_exported" : "invoice_returned"} />
             {item.read_at ? null : <StatusBadge status="unread" />}
           </View>
-          <Text style={ui.kicker}>{formatJobDate(item.created_at.slice(0, 10))}</Text>
+          <Text style={ui.kicker}>{formatJobDate(localDay(item.created_at))}</Text>
           <Text style={ui.cardTitle}>{item.title}</Text>
           <Text style={ui.cardBody}>{item.body}</Text>
         </Pressable>

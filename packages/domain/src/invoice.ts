@@ -13,6 +13,7 @@
  * One payment sheet is one car (lead or rear), never both cars added together.
  */
 
+import { wallClockEpoch } from "./clock";
 import { shiftLabel } from "./shift";
 import {
   assignmentOccupiesSeat,
@@ -498,12 +499,30 @@ export function hoursFromEvents(
     .map((e) => eventOccurredAt(e))
     .concat(paidUntilOccurredAt ? [paidUntilOccurredAt] : [])
     .filter((t): t is string => Boolean(t))
-    .map((t) => Date.parse(t))
-    .filter((n) => !Number.isNaN(n))
+    .map((t) => wallClockEpoch(t))
+    .filter((n): n is number => n != null)
     .sort((a, b) => a - b);
   if (times.length < 2) return null;
   const hours = (times[times.length - 1] - times[0]) / 3_600_000;
   return Math.round(hours * 100) / 100;
+}
+
+/**
+ * Journey rows run in order. The first row whose time is earlier than the row
+ * before (usually a time after midnight still dated on the job day).
+ */
+export function firstBackwardsEvent(
+  events: Array<{ label: string; occurredAt?: string | null; occurred_at?: string | null }>,
+): { index: number; label: string } | null {
+  let previous: number | null = null;
+  for (let i = 0; i < events.length; i++) {
+    const stamp = eventOccurredAt(events[i]);
+    const at = stamp ? wallClockEpoch(stamp) : null;
+    if (at == null) continue;
+    if (previous != null && at < previous) return { index: i, label: events[i].label };
+    previous = at;
+  }
+  return null;
 }
 
 /** Journey miles from first to last odometer reading (vehicle miles). */
@@ -588,17 +607,26 @@ export function seatPayment(input: SeatPaymentLeg): SeatPayment {
 /** One person’s pay across legs in a single car. Driver miles only; never mix cars. */
 export function shiftSeatPayment(legs: SeatPaymentLeg[]): SeatPayment {
   const hours = sumNullable(legs.map((l) => l.hours));
-  const hourlyRate = legs.find((l) => l.hourlyRate != null)?.hourlyRate ?? null;
+  const rates = [...new Set(legs.map((l) => l.hourlyRate).filter((r): r is number => r != null))];
   const driverMiles = sumNullable(legs.filter((l) => l.ownerRole === TripRole.Driver).map((l) => l.miles));
   const expenses = Math.round(legs.reduce((sum, l) => sum + (Number(l.expenses) || 0), 0) * 100) / 100;
   const drove = driverMiles != null;
-  return seatPayment({
+  const total = seatPayment({
     hours,
-    hourlyRate,
+    hourlyRate: rates[0] ?? null,
     miles: drove ? driverMiles : null,
     ownerRole: drove ? TripRole.Driver : (legs[0]?.ownerRole ?? null),
     expenses,
   });
+  if (rates.length <= 1) return total;
+  // Rate changed mid-shift: each leg is paid at the rate frozen on that leg.
+  const time = sumNullable(legs.map((l) => timePay(l.hours, l.hourlyRate)));
+  return {
+    ...total,
+    hourlyRate: null,
+    timePay: time,
+    owed: sumNullable([time, total.mileagePay, ...(total.expenses ? [total.expenses] : [])]),
+  };
 }
 
 export function carSeatLabel(position: string | null | undefined): string {

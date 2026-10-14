@@ -70,6 +70,10 @@ type ExpenseRow = {
   amount: string;
 };
 
+function eventsKey(rows: { id: string; location: string | null; occurred_at: string | null; odometer: number | string | null }[]): string {
+  return JSON.stringify(rows.map((r) => [r.id, r.location ?? "", r.occurred_at ?? "", r.odometer == null ? "" : Number(r.odometer)]));
+}
+
 function parsePoundAmount(value: string): number {
   const cleaned = value.trim().replace(/^£/, "").replace(/,/g, "");
   if (!cleaned) return 0;
@@ -200,6 +204,7 @@ export default function InvoiceScreen() {
   const tripLegRef = useRef(1);
   const shapeReady = useRef(false);
   const shapePromptOpen = useRef(false);
+  const loadedEventsKey = useRef<string | null>(null);
   const [savedDraft, setSavedDraft] = useState(false);
   const [paidUntilOccurredAt, setPaidUntilOccurredAt] = useState<string | null>(null);
   const [driverCopyable, setDriverCopyable] = useState(false);
@@ -274,7 +279,9 @@ export default function InvoiceScreen() {
     }
     setNoExpenses(invoice.no_expenses);
     const { data: liveProfile } = await supabase.from("profiles").select("full_name").eq("id", uid).maybeSingle();
-    setHeader(`${liveProfile?.full_name?.trim() || invoice.owner_name} · ${invoice.trip_reference ?? ""}`);
+    setHeader(
+      [liveProfile?.full_name?.trim() || invoice.owner_name, invoice.trip_reference].filter(Boolean).join(" · "),
+    );
     setJobDate(invoice.job_date);
     setHourlyRate(invoice.hourly_rate != null ? Number(invoice.hourly_rate) : null);
     setTitle(
@@ -349,6 +356,7 @@ export default function InvoiceScreen() {
       .select("id, label, location, occurred_at, odometer")
       .eq("invoice_id", invoice.id)
       .order("sort_order");
+    loadedEventsKey.current = eventsKey(ev ?? []);
     setEvents(
       (ev ?? []).map((row) => {
         const stamp = splitOccurredAt(row.occurred_at, invoice.job_date);
@@ -388,7 +396,22 @@ export default function InvoiceScreen() {
     setEvents((list) => list.map((e) => (e.id === id ? { ...e, ...patch } : e)));
   }
 
+  async function savedEventsKey(): Promise<string | null> {
+    if (!invoiceId) return null;
+    const { data } = await supabase
+      .from("invoice_events")
+      .select("id, location, occurred_at, odometer")
+      .eq("invoice_id", invoiceId)
+      .order("sort_order");
+    return data ? eventsKey(data) : null;
+  }
+
   async function persistEvents() {
+    const current = await savedEventsKey();
+    if (current != null && loadedEventsKey.current != null && current !== loadedEventsKey.current) {
+      await load();
+      return "Your crewmate copied a journey onto this report while it was open. It has been reloaded — check the times, then save again.";
+    }
     for (const row of events) {
       const stamp = combineEventDateTime(row.occurred_date, row.occurred_time, jobDate);
       if (!stamp.ok) return stamp.reason;
@@ -405,6 +428,7 @@ export default function InvoiceScreen() {
       if (error) return error.message;
       if (!data?.id) return "Could not save a journey row. Save draft again, then copy.";
     }
+    loadedEventsKey.current = await savedEventsKey();
     return null;
   }
 
@@ -418,10 +442,17 @@ export default function InvoiceScreen() {
       if (error) return error.message;
     }
     const next: ExpenseRow[] = [];
+    const savedIds = new Map<string, string>();
+    const fail = (message: string) => {
+      if (savedIds.size) {
+        setExpenses((list) => list.map((e) => (savedIds.has(e.id) ? { ...e, id: savedIds.get(e.id)! } : e)));
+      }
+      return message;
+    };
     for (const row of expenses) {
       if (!row.details.trim() && !parsePoundAmount(row.amount)) continue;
       const stamp = combineEventDateTime(row.occurred_date, row.occurred_time, jobDate);
-      if (!stamp.ok) return stamp.reason;
+      if (!stamp.ok) return fail(stamp.reason);
       const payload = {
         details: row.details.trim() || "Expense",
         location: row.location,
@@ -434,11 +465,12 @@ export default function InvoiceScreen() {
           .insert({ invoice_id: invoiceId, ...payload })
           .select("id")
           .single();
-        if (error || !data) return error?.message ?? "Could not save an expense.";
+        if (error || !data) return fail(error?.message ?? "Could not save an expense.");
+        savedIds.set(row.id, data.id);
         next.push({ ...row, id: data.id });
       } else {
         const { error } = await supabase.from("expenses").update(payload).eq("id", row.id);
-        if (error) return error.message;
+        if (error) return fail(error.message);
         next.push(row);
       }
     }
@@ -499,13 +531,26 @@ export default function InvoiceScreen() {
             text: "Update this report",
             onPress: () => {
               void (async () => {
-                await persistAllRef.current();
-                const { data: session } = await supabase.auth.getSession();
-                if (asg && session?.session) await ensureDraftInvoice(asg, session.session.user.id);
-                includeHomeBaseRef.current = ctx.includeHomeBase;
-                firstMovementRef.current = ctx.firstMovement;
-                await loadRef.current();
-                shapePromptOpen.current = false;
+                let retryLater = false;
+                try {
+                  const saveError = await persistAllRef.current();
+                  if (saveError) {
+                    retryLater = true;
+                    setMessageOk(false);
+                    setMessage(`${saveError} Fix this — the report layout will update shortly after.`);
+                    return;
+                  }
+                  const { data: session } = await supabase.auth.getSession();
+                  if (asg && session?.session) await ensureDraftInvoice(asg, session.session.user.id);
+                  includeHomeBaseRef.current = ctx.includeHomeBase;
+                  firstMovementRef.current = ctx.firstMovement;
+                  await loadRef.current();
+                } catch {
+                  retryLater = true;
+                } finally {
+                  if (retryLater) setTimeout(() => (shapePromptOpen.current = false), 30_000);
+                  else shapePromptOpen.current = false;
+                }
               })();
             },
           },
@@ -678,6 +723,8 @@ export default function InvoiceScreen() {
       .single();
     if (!invoice) {
       setBusy(false);
+      setMessageOk(false);
+      setMessage("Could not load this report. Check your signal and try again.");
       return;
     }
     const mapped: Invoice = {
@@ -881,7 +928,10 @@ export default function InvoiceScreen() {
             editable={editable}
             keyboardType="numeric"
             value={row.odometer != null ? String(row.odometer) : ""}
-            onChangeText={(v) => patchEvent(row.id, { odometer: v ? Number(v) : null })}
+            onChangeText={(v) => {
+              const digits = v.replace(/[^\d]/g, "");
+              patchEvent(row.id, { odometer: digits ? Number(digits) : null });
+            }}
           />
         </View>
       ))}

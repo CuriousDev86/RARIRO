@@ -24,6 +24,8 @@ export default function ProfileScreen() {
   const [sortCode, setSortCode] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [messageOk, setMessageOk] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -60,9 +62,24 @@ export default function ProfileScreen() {
   );
 
   async function save() {
+    if (saving) return;
     setMessage(null);
+    if (password && password.length < 8) {
+      setMessageOk(false);
+      setMessage("New password must be at least 8 characters. Nothing was saved.");
+      return;
+    }
     const { data: session } = await supabase.auth.getSession();
     if (!session.session) return;
+    setSaving(true);
+    try {
+      await saveProfile(session.session.user.id);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveProfile(userId: string) {
     const { error } = await supabase
       .from("profiles")
       .update({
@@ -73,21 +90,24 @@ export default function ProfileScreen() {
         bank_account_number: accountNumber || null,
         bank_sort_code: sortCode || null,
       })
-      .eq("id", session.session.user.id);
+      .eq("id", userId);
     if (error) {
+      setMessageOk(false);
       setMessage(error.message);
       return;
     }
-    if (password.length >= 8) {
+    if (password) {
       const { error: pwError } = await supabase.auth.updateUser({ password });
       if (pwError) {
-        setMessage(pwError.message);
+        setMessageOk(false);
+        setMessage(`Details saved, but the password was not changed: ${pwError.message}`);
         return;
       }
       setPassword("");
     }
     await load();
-    setMessage("Saved.");
+    setMessageOk(true);
+    setMessage(password ? "Saved. Your password has changed." : "Saved.");
   }
 
   async function logout() {
@@ -126,9 +146,9 @@ export default function ProfileScreen() {
           autoCapitalize="none"
         />
 
-        {message ? <Text style={ui.msg}>{message}</Text> : null}
-        <Pressable style={ui.button} onPress={save}>
-          <Text style={ui.buttonText}>Save</Text>
+        {message ? <Text style={messageOk ? ui.msg : ui.error}>{message}</Text> : null}
+        <Pressable style={[ui.button, saving ? ui.buttonMuted : null]} disabled={saving} onPress={save}>
+          <Text style={ui.buttonText}>{saving ? "Saving…" : "Save"}</Text>
         </Pressable>
         <Pressable style={ui.button} onPress={logout}>
           <Text style={ui.buttonText}>Log out</Text>

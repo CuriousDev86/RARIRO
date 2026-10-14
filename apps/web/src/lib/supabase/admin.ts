@@ -2,6 +2,7 @@
  * Service-role client. Server-only. Never import from a client component.
  * Used to create Auth users (no public sign-up) and to roll back failed trips.
  */
+import "server-only";
 import { createClient } from "@supabase/supabase-js";
 
 export function createServiceClient() {

@@ -6,6 +6,7 @@ import {
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   carJobStatus,
+  carSeatLabel,
   continuingUserIds,
   formatJobDate,
   groupByShiftId,
@@ -193,19 +194,22 @@ function TripCard({
             return (
               <div key={car.id} className="rounded-lg border border-[#243041] p-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-medium capitalize">{car.position} car</p>
+                  <p className="font-medium">{carSeatLabel(car.position)} car</p>
                   <StatusPill status={carJobStatus(seats)} />
                 </div>
                 {driverPerson ? (
                   <DriverDetails person={driverPerson} />
                 ) : (
-                  <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "No driver on this car"}</p>
+                  <p className="text-sm text-[#8b9aab]">No driver on this car</p>
                 )}
                 <ul className="mt-2 space-y-1 text-sm">
                   {seats.map((s) => (
                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="capitalize">{s.trip_role}</span>: {s.full_name} <StatusPill status={s.status} />
+                        <span>
+                          {s.trip_role === "driver" ? "Driver" : "Passenger"}: {s.full_name}
+                        </span>
+                        <StatusPill status={s.status} />
                       </span>
                       {trip.status !== "closed" && (s.status === "pending_accept" || s.status === "accepted") ? (
                         <button

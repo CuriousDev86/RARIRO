@@ -284,6 +284,27 @@ create policy assignments_self_accept on public.assignments
   for update using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
 
+-- Field users may see who else is on their trip (seat only, not PII).
+create or replace function public.on_same_open_trip(p_trip_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.assignments
+    where trip_id = p_trip_id
+      and user_id = auth.uid()
+      and status in ('pending_accept', 'accepted', 'live', 'completed')
+  );
+$$;
+revoke all on function public.on_same_open_trip(uuid) from public, anon;
+grant execute on function public.on_same_open_trip(uuid) to authenticated;
+
+create policy assignments_same_trip_read on public.assignments
+  for select using (public.on_same_open_trip(trip_id));
+
 create or replace function public.shift_previous_legs_done(p_trip_id uuid)
 returns boolean
 language sql
@@ -382,14 +403,14 @@ begin
   if OLD.user_id is distinct from auth.uid() and current_setting('rariro.crew_pull', true) is distinct from '1' then
     raise exception 'not allowed';
   end if;
-  if OLD.status is not distinct from NEW.status then
-    return NEW;
-  end if;
   if NEW.user_id is distinct from OLD.user_id
     or NEW.trip_id is distinct from OLD.trip_id
     or NEW.car_id is distinct from OLD.car_id
     or NEW.trip_role is distinct from OLD.trip_role then
     raise exception 'cannot change assignment details';
+  end if;
+  if OLD.status is not distinct from NEW.status then
+    return NEW;
   end if;
   if OLD.status = 'pending_accept' and NEW.status = 'accepted' then
     if exists (
@@ -560,6 +581,8 @@ set search_path = public
 as $$
 declare
   rate numeric;
+  v_asg record;
+  editable constant text[] := array['title', 'no_expenses', 'backlog_dismissed_at', 'updated_at', 'hourly_rate', 'status'];
 begin
   if TG_OP = 'UPDATE' and NEW.status = 'returned' and OLD.status is distinct from 'returned' then
     NEW.ready_at := null;
@@ -611,6 +634,25 @@ begin
     if NEW.ready_at is not null or NEW.files_separately then
       raise exception 'invalid invoice insert';
     end if;
+    if NEW.assignment_id is not null then
+      select a.user_id, a.trip_id, a.trip_role, c.position, t.leg, t.reference, t.route, t.job_date
+        into v_asg
+        from public.assignments a
+        join public.trip_cars c on c.id = a.car_id
+        join public.trips t on t.id = a.trip_id
+       where a.id = NEW.assignment_id;
+      if v_asg.user_id is distinct from NEW.owner_id then
+        raise exception 'not allowed';
+      end if;
+      NEW.trip_id := v_asg.trip_id;
+      NEW.owner_role := v_asg.trip_role;
+      NEW.car_position := v_asg.position;
+      NEW.trip_leg := v_asg.leg;
+      NEW.trip_reference := v_asg.reference;
+      NEW.route := v_asg.route;
+      NEW.job_date := v_asg.job_date;
+    end if;
+    NEW.owner_name := coalesce((select full_name from public.profiles where id = NEW.owner_id), NEW.owner_name);
     return NEW;
   end if;
   if OLD.owner_id is distinct from NEW.owner_id
@@ -625,6 +667,9 @@ begin
     or OLD.ready_snapshot is distinct from NEW.ready_snapshot
     or OLD.files_separately is distinct from NEW.files_separately then
     raise exception 'use Ready, Retract or File separately';
+  end if;
+  if (to_jsonb(NEW) - editable) is distinct from (to_jsonb(OLD) - editable) then
+    raise exception 'only the title and expenses can be changed on this report';
   end if;
   if OLD.ready_at is not null then
     raise exception 'you are ready — retract before editing';
@@ -643,6 +688,50 @@ drop trigger if exists invoices_field_write_guard on public.invoices;
 create trigger invoices_field_write_guard
   before insert or update on public.invoices
   for each row execute function public.invoices_field_write_guard();
+
+-- Counterpart on an invoice is the other occupying seat in the same car.
+create or replace function public.fill_invoice_counterpart()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_car uuid;
+  v_other uuid;
+  v_name text;
+begin
+  if NEW.assignment_id is null then
+    return NEW;
+  end if;
+  if NEW.counterpart_id is not null and NEW.counterpart_name is not null then
+    return NEW;
+  end if;
+  select car_id into v_car from public.assignments where id = NEW.assignment_id;
+  select a.user_id, p.full_name
+    into v_other, v_name
+  from public.assignments a
+  join public.profiles p on p.id = a.user_id
+  where a.car_id = v_car
+    and a.id is distinct from NEW.assignment_id
+    and a.status in ('pending_accept', 'accepted', 'live', 'completed')
+  limit 1;
+  if v_other is not null and v_other is distinct from NEW.owner_id then
+    if NEW.counterpart_id is null then
+      NEW.counterpart_id := v_other;
+    end if;
+    if NEW.counterpart_name is null then
+      NEW.counterpart_name := v_name;
+    end if;
+  end if;
+  return NEW;
+end;
+$$;
+revoke all on function public.fill_invoice_counterpart() from public, anon, authenticated;
+
+create trigger invoices_fill_counterpart
+  before insert on public.invoices
+  for each row execute function public.fill_invoice_counterpart();
 
 create policy events_select_via_invoice on public.invoice_events
   for select using (
@@ -728,7 +817,7 @@ create policy audit_admin_read on public.audit_log
   for select using (public.is_admin());
 
 create policy audit_insert_authenticated on public.audit_log
-  for insert with check ((select auth.uid()) is not null);
+  for insert with check (public.is_admin() and actor_id = (select auth.uid()));
 
 insert into storage.buckets (id, name, public)
 values ('mileage-photos', 'mileage-photos', false)
@@ -1202,7 +1291,7 @@ begin
   return jsonb_build_object(
     'partner', jsonb_build_object(
       'role', them.owner_role,
-      'name', them.owner_name,
+      'name', coalesce((select full_name from public.profiles where id = them.owner_id), them.owner_name),
       'status', them.status,
       'ready_at', them.ready_at,
       'files_separately', them.files_separately,

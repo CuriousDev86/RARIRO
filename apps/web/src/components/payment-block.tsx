@@ -32,7 +32,11 @@ function SeatPaymentLines({
       <ul className="mt-3 space-y-1">
         <li>
           Hours {pay.hours ?? "—"}
-          {pay.hourlyRate != null ? ` × ${pounds(pay.hourlyRate)}/hr` : " · no hourly rate on file"}
+          {pay.hourlyRate != null
+            ? ` × ${pounds(pay.hourlyRate)}/hr`
+            : pay.timePay != null
+              ? " · each leg at its own hourly rate"
+              : " · no hourly rate on file"}
           {pay.timePay != null ? ` = ${pounds(pay.timePay)}` : ""}
         </li>
         {pay.mileagePay != null ? (

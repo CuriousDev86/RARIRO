@@ -207,7 +207,7 @@ function AdminInvoiceEditor({
             <StatusPill status="admin_invoice" />
             <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
           </div>
-          <p className="mt-1 font-medium">{inv.title ?? inv.trip_reference}</p>
+          <p className="mt-1 font-medium">{inv.title?.trim() || inv.trip_reference || "Untitled report"}</p>
           <p className="mt-1 text-sm text-[#8b9aab]">{inv.owner_name}</p>
         </div>
         <div className="flex flex-wrap gap-2">

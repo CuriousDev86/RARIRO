@@ -78,6 +78,7 @@ export default function BacklogScreen() {
         }))
         .sort((a, b) => compareJobThenLeg({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg })),
     );
+    setError(null);
   }, []);
 
   useFocusEffect(

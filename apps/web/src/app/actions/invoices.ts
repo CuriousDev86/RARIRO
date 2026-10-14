@@ -479,6 +479,14 @@ function parseJobDate(raw: string): string | null {
   return parseEventDate(raw);
 }
 
+/** "£1,200.50" → 1200.5; blank → 0; anything else (or negative) → null. */
+function parsePounds(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^£/, "").replace(/,/g, "").trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+}
+
 export async function createAdminInvoice(form: {
   ownerId: string;
   ownerRole: string;
@@ -504,6 +512,7 @@ export async function createAdminInvoice(form: {
     if (ownerError || !owner) return { ok: false, error: ownerError?.message ?? "Person not found." };
     if (owner.account_role !== AccountRole.Field) return { ok: false, error: "File admin invoices in a field user’s name." };
     const jobDate = parseJobDate(form.jobDate);
+    if (form.jobDate.trim() && !jobDate) return { ok: false, error: "Use the job date as DD/MM/YYYY." };
     const leg = Number(form.leg) || null;
     const title = defaultInvoiceTitle({
       jobDate,
@@ -571,9 +580,15 @@ export async function saveAdminInvoice(form: {
     ) {
       return { ok: false, error: "This admin invoice cannot be edited." };
     }
+    const lines = form.noExpenses ? [] : form.expenses.filter((e) => e.details.trim() || e.amount.trim());
+    const amounts = lines.map((e) => parsePounds(e.amount));
+    const bad = amounts.findIndex((a) => a == null);
+    if (bad >= 0) {
+      return { ok: false, error: `Expense “${lines[bad].details.trim() || bad + 1}”: use an amount like 12.50.` };
+    }
     const { error } = await supabase
       .from("invoices")
-      .update({ title: form.title.trim(), no_expenses: form.noExpenses })
+      .update({ title: form.title.trim() || null, no_expenses: form.noExpenses })
       .eq("id", form.invoiceId);
     if (error) return { ok: false, error: error.message };
     for (const row of form.events) {
@@ -592,20 +607,18 @@ export async function saveAdminInvoice(form: {
         .eq("id", row.id);
       if (evError) return { ok: false, error: evError.message };
     }
-    await supabase.from("expenses").delete().eq("invoice_id", form.invoiceId);
-    if (!form.noExpenses) {
-      const lines = form.expenses.filter((e) => e.details.trim());
-      if (lines.length) {
-        const { error: exError } = await supabase.from("expenses").insert(
-          lines.map((e) => ({
-            invoice_id: form.invoiceId,
-            details: e.details.trim(),
-            location: e.location.trim() || null,
-            amount: Number(e.amount) || 0,
-          })),
-        );
-        if (exError) return { ok: false, error: exError.message };
-      }
+    const { error: clearError } = await supabase.from("expenses").delete().eq("invoice_id", form.invoiceId);
+    if (clearError) return { ok: false, error: clearError.message };
+    if (lines.length) {
+      const { error: exError } = await supabase.from("expenses").insert(
+        lines.map((e, i) => ({
+          invoice_id: form.invoiceId,
+          details: e.details.trim() || "Expense",
+          location: e.location.trim() || null,
+          amount: amounts[i] ?? 0,
+        })),
+      );
+      if (exError) return { ok: false, error: exError.message };
     }
     revalidatePath("/invoices");
     revalidatePath("/exports");

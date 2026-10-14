@@ -9,7 +9,7 @@ import { InvoiceBody } from "./invoice-body";
 import { StatusPill } from "./status-pill";
 
 function unitTitle(inv: InvoiceListItem) {
-  return inv.title ?? `${formatJobDate(inv.job_date)} · ${inv.trip_reference ?? "No reference"}`;
+  return inv.title?.trim() || `${formatJobDate(inv.job_date)} · ${inv.trip_reference ?? "No reference"}`;
 }
 
 /** Red on the dashboard only. Null when the hours agree or one side is unknown. */

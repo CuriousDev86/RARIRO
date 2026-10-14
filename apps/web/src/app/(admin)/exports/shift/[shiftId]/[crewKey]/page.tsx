@@ -72,13 +72,16 @@ export default async function ShiftInvoicePrintPage({
   const totalPassengerPay = sumNullable(legs.map((l) => l.passengerPay));
 
   const first = crew.legs[0];
+  const nameOrder = [...new Set([first?.driverId, first?.passengerId, ...crew.memberIds].filter((id): id is string => Boolean(id)))];
+  const nameById = Object.fromEntries(nameOrder.map((id, i) => [id, names[i] ?? "—"]));
   const members = crew.memberIds
     .map((id) => {
       const theirs = invoices.filter((i) => i.owner_id === id);
       const drove = theirs.some((i) => i.owner_role === TripRole.Driver);
-      return { id, name: theirs[0]?.owner_name ?? "—", role: drove ? TripRole.Driver : TripRole.Passenger, invoices: theirs };
+      return { id, name: nameById[id] ?? theirs[0]?.owner_name ?? "—", role: drove ? TripRole.Driver : TripRole.Passenger, invoices: theirs };
     })
     .sort((a, b) => (a.id === first?.driverId ? -1 : b.id === first?.driverId ? 1 : 0));
+  const seatsSwap = crew.legs.some((l) => l.driverId !== first?.driverId);
   const profiles = await getPaymentProfiles(members.map((m) => m.id));
   const profileById = Object.fromEntries(profiles.map((p) => [p.id, p]));
   const title = shiftPdfTitle(result);
@@ -101,7 +104,9 @@ export default async function ShiftInvoicePrintPage({
           shiftLabel(invoices.map((i) => ({ jobDate: i.job_date, leg: i.trip_leg || 1, reference: i.trip_reference ?? "" })))}
       </p>
       <p className="mt-3 text-sm font-medium">
-        {members.map((m) => `${m.id === first?.driverId ? "Driver" : "Passenger"}: ${m.name}`).join(" · ")}
+        {seatsSwap
+          ? `Crew: ${members.map((m) => m.name).join(" & ")} · driver changes between legs (see each leg)`
+          : members.map((m) => `${m.id === first?.driverId ? "Driver" : "Passenger"}: ${m.name}`).join(" · ")}
       </p>
 
       <table className="mt-6 w-full border-collapse text-sm">

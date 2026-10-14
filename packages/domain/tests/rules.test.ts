@@ -29,6 +29,7 @@ import {
   exportHistoryLabel,
   formatDutyTotals,
   groupInvoicesByShift,
+  firstBackwardsEvent,
   hoursFromEvents,
   stayOutPaidUntilOccurredAt,
   invoiceFillGuide,
@@ -574,6 +575,44 @@ describe("hours", () => {
     ]);
     expect(passengerShift.mileagePay).toBeNull();
     expect(passengerShift.owed).toBe(78);
+  });
+
+  it("pays each leg at its own rate when the rate changed mid-shift", () => {
+    const shift = shiftSeatPayment([
+      { hours: 5, miles: null, hourlyRate: 14, ownerRole: TripRole.Passenger, expenses: 0 },
+      { hours: 4, miles: null, hourlyRate: 16, ownerRole: TripRole.Passenger, expenses: 2 },
+    ]);
+    expect(shift.hourlyRate).toBeNull();
+    expect(shift.timePay).toBe(134);
+    expect(shift.owed).toBe(136);
+  });
+
+  it("reads stored times as UK clock time, whatever zone suffix comes back", () => {
+    const typed = hoursFromEvents([{ occurredAt: "2026-07-01T08:00:00" }], "2026-07-01T17:30:00+00:00");
+    expect(typed).toBe(9.5);
+    expect(hoursFromEvents([{ occurredAt: "2026-10-25T00:00:00" }, { occurredAt: "2026-10-25T06:00:00" }])).toBe(7);
+    expect(hoursFromEvents([{ occurredAt: "2026-03-29T00:00:00" }, { occurredAt: "2026-03-29T06:00:00" }])).toBe(5);
+    expect(hoursFromEvents([{ occurredAt: "2026-01-10 22:00:00+00" }, { occurredAt: "2026-01-11T02:00:00Z" }])).toBe(4);
+  });
+
+  it("will not send a journey whose times go backwards (after midnight on the job date)", () => {
+    const overnight = invoice({
+      events: [
+        { id: "a", label: "On way", location: "Dover", occurredAt: "2026-09-25T22:00:00", odometer: 1 },
+        { id: "b", label: "Home base", location: "Hounslow", occurredAt: "2026-09-25T02:00:00", odometer: 50 },
+      ],
+    });
+    expect(firstBackwardsEvent(overnight.events)).toEqual({ index: 1, label: "Home base" });
+    expect(
+      firstBackwardsEvent([
+        { label: "On way", occurredAt: "2026-09-25T22:00:00" },
+        { label: "Home base", occurredAt: "2026-09-26T02:00:00" },
+      ]),
+    ).toBeNull();
+    const res = canSubmitForReview(fieldUser, overnight);
+    expect(res.ok).toBe(false);
+    if (!res.ok && res.reason !== "Invoice is incomplete.") expect(res.reason).toMatch(/Home base is earlier/);
+    expect(canSubmitForReview(fieldUser, invoice({ noExpenses: false, expenses: [{ id: "x", occurredAt: null, details: "Fuel", location: null, amount: -5 }] })).ok).toBe(false);
   });
 
   it("groups reports by shift and totals hours and miles per person across legs", () => {

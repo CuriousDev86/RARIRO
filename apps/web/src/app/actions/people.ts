@@ -35,11 +35,11 @@ export async function listPeople(): Promise<{ people: PersonRow[]; error: string
   }
 }
 
-function parseHourlyRate(raw: string | number | null | undefined): number | null {
-  if (raw == null || raw === "") return null;
-  const n = typeof raw === "number" ? raw : Number(String(raw).replace(/^£/, "").trim());
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.round(n * 100) / 100;
+function parseHourlyRate(raw: string | number | null | undefined): { ok: true; rate: number | null } | { ok: false; error: string } {
+  if (raw == null || String(raw).trim() === "") return { ok: true, rate: null };
+  const n = typeof raw === "number" ? raw : Number(String(raw).trim().replace(/^£/, "").trim());
+  if (!Number.isFinite(n) || n < 0) return { ok: false, error: "Hourly rate must be a number like 15.50 (or leave it blank)." };
+  return { ok: true, rate: Math.round(n * 100) / 100 };
 }
 
 export async function createPerson(form: {
@@ -59,6 +59,8 @@ export async function createPerson(form: {
     if (!fullName || !email || form.password.length < 8) {
       return { ok: false, error: "Name, email, and a password of at least 8 characters are required." };
     }
+    const rate = form.accountRole === "field" ? parseHourlyRate(form.hourlyRate) : ({ ok: true, rate: null } as const);
+    if (!rate.ok) return rate;
 
     const service = createServiceClient();
     const created = await service.auth.admin.createUser({
@@ -77,7 +79,7 @@ export async function createPerson(form: {
       full_name: fullName,
       email,
       password_change_suggested: true,
-      hourly_rate: form.accountRole === "field" ? parseHourlyRate(form.hourlyRate) : null,
+      hourly_rate: rate.rate,
       created_by: profile.id,
     });
 
@@ -185,7 +187,9 @@ export async function saveHourlyRate(
     const { data: target } = await service.from("profiles").select("id, account_role").eq("id", userId).maybeSingle();
     if (!target) return { ok: false, error: "Person not found." };
     if (target.account_role !== "field") return { ok: false, error: "Hourly rate is only for field users." };
-    const rate = parseHourlyRate(hourlyRate);
+    const parsed = parseHourlyRate(hourlyRate);
+    if (!parsed.ok) return parsed;
+    const rate = parsed.rate;
     const { data: saved, error } = await service
       .from("profiles")
       .update({ hourly_rate: rate })
@@ -246,8 +250,11 @@ export async function deletePerson(userId: string): Promise<{ ok: true } | { ok:
     const { error: ownedError } = await service.from("invoices").delete().eq("owner_id", userId);
     if (ownedError) return { ok: false, error: ownedError.message };
 
-    const { error: createdInvError } = await service.from("invoices").delete().eq("created_by", userId);
+    const { error: createdInvError } = await service.from("invoices").update({ created_by: user.id }).eq("created_by", userId);
     if (createdInvError) return { ok: false, error: createdInvError.message };
+
+    const { error: shiftCreatedError } = await service.from("shifts").update({ created_by: user.id }).eq("created_by", userId);
+    if (shiftCreatedError) return { ok: false, error: shiftCreatedError.message };
 
     const { error: asgError } = await service.from("assignments").delete().eq("user_id", userId);
     if (asgError) return { ok: false, error: asgError.message };

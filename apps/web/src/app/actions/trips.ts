@@ -218,7 +218,12 @@ export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { o
     const reference = form.reference.trim();
     if (!reference) return { ok: false, error: "Trip reference is required." };
     const leg = 1;
-    await purgeIncompleteTripAt(reference, leg);
+    const parsed = parseCrewIds(form);
+    if (!parsed.ok) return parsed;
+    const crew = await loadFieldCrew(supabase, parsed.crewIds);
+    if (!crew.ok) return crew;
+    const free = await purgeIncompleteTripAt(reference, leg);
+    if (!free.ok) return free;
 
     const { data: shift, error: shiftError } = await supabase.from("shifts").insert({ created_by: user.id }).select("id").single();
     if (shiftError || !shift) {
@@ -230,13 +235,12 @@ export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { o
       };
     }
     createdShiftId = shift.id;
+    const dropShift = async <T,>(result: T): Promise<T> => {
+      await createServiceClient().from("shifts").delete().eq("id", shift.id);
+      return result;
+    };
 
-    const parsed = parseCrewIds(form);
-    if (!parsed.ok) return parsed;
-    const crew = await loadFieldCrew(supabase, parsed.crewIds);
-    if (!crew.ok) return crew;
-
-    let { data: trip, error } = await supabase
+    const { data: trip, error } = await supabase
       .from("trips")
       .insert({
         shift_id: shift.id,
@@ -249,39 +253,18 @@ export async function createTrip(form: TripCrewForm): Promise<{ ok: true } | { o
       })
       .select("id")
       .single();
-    if (error && (error.message.includes("trips_reference_leg_key") || error.message.includes("trips_reference_key"))) {
-      await purgeIncompleteTripAt(reference, leg);
-      const retry = await supabase
-        .from("trips")
-        .insert({
-          shift_id: shift.id,
-          reference,
-          leg,
-          job_date: form.jobDate || null,
-          route: form.route.trim() || null,
-          status: TripStatus.Open,
-          created_by: user.id,
-        })
-        .select("id")
-        .single();
-      trip = retry.data;
-      error = retry.error;
-    }
     if (error || !trip) {
       if (error?.message?.includes("trips_reference_key")) {
-        return {
-          ok: false,
+        return dropShift({
+          ok: false as const,
           error:
             "The database still blocks the same reference on a later leg. In Supabase SQL Editor run the contents of supabase/migrations/0002_trip_reference_per_leg.sql once, then try again.",
-        };
+        });
       }
       if (error?.message?.includes("trips_reference_leg_key")) {
-        return {
-          ok: false,
-          error: "That reference is already used on this leg by a completed trip. Use the next leg number.",
-        };
+        return dropShift({ ok: false as const, error: `${reference} Leg 1 already exists. Use a different reference.` });
       }
-      return { ok: false, error: error?.message ?? "Could not create trip." };
+      return dropShift({ ok: false as const, error: error?.message ?? "Could not create trip." });
     }
     createdTripId = trip.id;
 
@@ -323,12 +306,12 @@ export async function createNextLeg(
       return { ok: false, error: shiftError?.message ?? "Shift not found. Run SQL 0019 if this is a new install." };
     }
     const leg = nextShiftLeg(existing);
-    await purgeIncompleteTripAt(reference, leg);
-
     const parsed = parseCrewIds(form);
     if (!parsed.ok) return parsed;
     const crew = await loadFieldCrew(supabase, parsed.crewIds);
     if (!crew.ok) return crew;
+    const free = await purgeIncompleteTripAt(reference, leg);
+    if (!free.ok) return free;
 
     const { data: trip, error } = await supabase
       .from("trips")
@@ -541,7 +524,8 @@ export async function retractAssignment(assignmentId: string): Promise<{ ok: tru
     };
     const check = canRetractAssignment({ id: user.id, accountRole: AccountRole.Admin }, assignment);
     if (!check.ok) return { ok: false, error: check.reason };
-    await supabase.from("invoices").delete().eq("assignment_id", assignmentId);
+    const { error: invoiceError } = await supabase.from("invoices").delete().eq("assignment_id", assignmentId);
+    if (invoiceError) return { ok: false, error: invoiceError.message };
     const { error } = await supabase.from("assignments").delete().eq("id", assignmentId);
     if (error) return { ok: false, error: error.message };
     return { ok: true };

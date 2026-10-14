@@ -8,6 +8,7 @@
 
 import {
   ExportKind,
+  firstBackwardsEvent,
   Invoice,
   InvoiceOrigin,
   InvoiceStatus,
@@ -131,6 +132,16 @@ export function canSubmitForReview(
   }
   if (!staffInvoiceComplete(invoice, opts)) {
     return { ok: false, reason: "Invoice is incomplete." };
+  }
+  const backwards = firstBackwardsEvent(invoice.events);
+  if (backwards) {
+    return {
+      ok: false,
+      reason: `${backwards.label} is earlier than the row before it. If it was after midnight, set its date to the next day.`,
+    };
+  }
+  if (invoice.expenses.some((e) => !Number.isFinite(e.amount) || e.amount < 0)) {
+    return { ok: false, reason: "Expense amounts must be £0 or more." };
   }
   if (invoice.status === InvoiceStatus.Returned) {
     const next = serializeForCompare(invoice);

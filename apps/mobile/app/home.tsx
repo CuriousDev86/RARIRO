@@ -136,31 +136,42 @@ export default function HomeScreen() {
           );
         }),
     );
+    setError(null);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
       void load();
+      let cancelled = false;
       let channel: ReturnType<typeof supabase.channel> | null = null;
       void supabase.auth.getSession().then(({ data }) => {
         const uid = data.session?.user.id;
-        if (!uid) return;
+        if (!uid || cancelled) return;
+        // No user filter: row-level security already limits this to my trips, so a crewmate accepting refreshes too.
         channel = supabase
           .channel(`assignments-${uid}`)
-          .on(
-            "postgres_changes",
-            { event: "*", schema: "public", table: "assignments", filter: `user_id=eq.${uid}` },
-            () => {
-              void load();
-            },
-          )
+          .on("postgres_changes", { event: "*", schema: "public", table: "assignments" }, () => {
+            void load();
+          })
           .subscribe();
       });
       return () => {
+        cancelled = true;
         if (channel) void supabase.removeChannel(channel);
       };
     }, [load]),
   );
+
+  const [busyId, setBusyId] = useState<string | null>(null);
+  async function guarded(id: string, action: () => Promise<void>) {
+    if (busyId) return;
+    setBusyId(id);
+    try {
+      await action();
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function onRefresh() {
     setRefreshing(true);
@@ -188,20 +199,25 @@ export default function HomeScreen() {
   async function start(id: string) {
     setError(null);
     const { data: session } = await supabase.auth.getSession();
-    const { error: uError } = await supabase
+    const { data: started, error: uError } = await supabase
       .from("assignments")
       .update({ status: AssignmentStatus.Live })
       .eq("id", id)
-      .eq("status", AssignmentStatus.Accepted);
+      .eq("status", AssignmentStatus.Accepted)
+      .select("id");
     if (uError) {
       setError(uError.message);
+      return;
+    }
+    if (!started?.length) {
+      await load();
       return;
     }
     if (session.session) {
       const draft = await ensureDraftInvoice(id, session.session.user.id);
       if ("error" in draft) {
-        setError(draft.error);
         await load();
+        setError(draft.error);
         return;
       }
     }
@@ -211,7 +227,7 @@ export default function HomeScreen() {
   function confirmForfeit(id: string) {
     Alert.alert("Drop this job?", "Only you leave. The rest of the trip stays live.", [
       { text: "Go back" },
-      { text: "Drop this job", style: "destructive", onPress: () => void forfeit(id) },
+      { text: "Drop this job", style: "destructive", onPress: () => void guarded(id, () => forfeit(id)) },
     ]);
   }
 
@@ -232,7 +248,7 @@ export default function HomeScreen() {
       "This ends the trip for everyone still Live on both cars. You cannot undo it. Unsent reports stay under Unsent reports.",
       [
         { text: "Not yet", style: "cancel" },
-        { text: "Yes, complete trip", style: "destructive", onPress: () => void completeJob(id) },
+        { text: "Yes, complete trip", style: "destructive", onPress: () => void guarded(id, () => completeJob(id)) },
       ],
     );
   }
@@ -299,15 +315,19 @@ export default function HomeScreen() {
               {row.trip_role === "driver" ? "Driver" : "Passenger"} · {trip?.route ?? "No route"}
             </Text>
             {row.status === AssignmentStatus.PendingAccept ? (
-              <Pressable style={ui.button} onPress={() => accept(row.id)}>
-                <Text style={ui.buttonText}>Accept trip</Text>
+              <Pressable
+                style={[ui.button, busyId ? ui.buttonMuted : null]}
+                disabled={busyId != null}
+                onPress={() => void guarded(row.id, () => accept(row.id))}
+              >
+                <Text style={ui.buttonText}>{busyId === row.id ? "Accepting…" : "Accept trip"}</Text>
               </Pressable>
             ) : null}
             {row.status === AssignmentStatus.Accepted ? (
               <Pressable
-                style={[ui.button, hasLive || !row.crewReady || !row.previousReady ? ui.buttonMuted : null]}
-                onPress={() => start(row.id)}
-                disabled={hasLive || !row.crewReady || !row.previousReady}
+                style={[ui.button, busyId || hasLive || !row.crewReady || !row.previousReady ? ui.buttonMuted : null]}
+                onPress={() => void guarded(row.id, () => start(row.id))}
+                disabled={busyId != null || hasLive || !row.crewReady || !row.previousReady}
               >
                 <Text style={ui.buttonText}>
                   {hasLive
@@ -329,10 +349,10 @@ export default function HomeScreen() {
                     </Text>
                   </Pressable>
                 </Link>
-                <Pressable style={ui.button} onPress={() => confirmCompleteJob(row.id)}>
+                <Pressable style={ui.button} disabled={busyId != null} onPress={() => confirmCompleteJob(row.id)}>
                   <Text style={ui.buttonText}>Complete trip</Text>
                 </Pressable>
-                <Pressable style={ui.secondary} onPress={() => confirmForfeit(row.id)}>
+                <Pressable style={ui.secondary} disabled={busyId != null} onPress={() => confirmForfeit(row.id)}>
                   <Text style={ui.secondaryText}>Drop this job</Text>
                 </Pressable>
               </>

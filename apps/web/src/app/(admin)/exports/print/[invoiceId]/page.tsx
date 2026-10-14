@@ -43,7 +43,7 @@ export default async function ExportPrintPage({ params }: { params: Promise<{ in
       <h1 className="mt-2 text-2xl font-semibold">{title}</h1>
       {invoice.route ? <p className="mt-1 text-sm text-neutral-700">{invoice.route}</p> : null}
       <p className="mt-2 text-sm text-neutral-600">
-        Invoice for {invoice.owner_name} ({invoice.owner_role})
+        Invoice for {invoice.owner_name} ({invoice.owner_role === "driver" ? "Driver" : "Passenger"})
       </p>
       <InvoiceBody
         events={invoice.events}

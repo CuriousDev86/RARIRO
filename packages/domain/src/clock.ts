@@ -38,6 +38,26 @@ export function formatEventDate(iso: string | null | undefined): string {
   return `${day}:${month}:${year.slice(2)}`;
 }
 
+function lastSundayUtc(year: number, month: number): number {
+  const lastDay = new Date(Date.UTC(year, month + 1, 0));
+  return Date.UTC(year, month, lastDay.getUTCDate() - lastDay.getUTCDay());
+}
+
+/**
+ * Event times are stored as UK wall-clock time (any zone suffix is ignored, the
+ * apps never write one). Returns the real instant so a journey across a
+ * clock change counts the hour that was actually worked.
+ */
+export function wallClockEpoch(stamp: string): number | null {
+  const m = stamp.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? "0"].map(Number);
+  const wall = Date.UTC(y, mo - 1, d, h, mi, s);
+  const summerStart = lastSundayUtc(y, 2) + 3_600_000;
+  const summerEnd = lastSundayUtc(y, 9) + 2 * 3_600_000;
+  return wall >= summerStart && wall < summerEnd ? wall - 3_600_000 : wall;
+}
+
 export function padClock(hours: number, minutes: number): string {
   return `${formatEventTime(hours, minutes)}:00`;
 }
