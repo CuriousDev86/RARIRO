@@ -11,7 +11,6 @@ import {
   TripStatus,
   compareJobThenLeg,
   canAssignUserToTrip,
-  canAdminDeleteTrip,
   canCloseShiftAsHistory,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
@@ -514,10 +513,7 @@ export async function discardIncompleteTrip(tripId: string): Promise<{ ok: true 
 /** Remove a trip from every account. Live seats are deleted too — they do not become Past jobs. */
 export async function deleteTrip(tripId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const { supabase } = await requireAdmin();
-    const { data: rows } = await supabase.from("assignments").select("status").eq("trip_id", tripId);
-    const check = canAdminDeleteTrip(rows ?? []);
-    if (!check.ok) return { ok: false, error: check.reason };
+    await requireAdmin();
     await hardDeleteTrip(tripId);
     return { ok: true };
   } catch (e) {

@@ -42,9 +42,14 @@ import {
   pickVisibleTransitEvents,
   applyJourneyCopy,
   kmFromEvents,
+  KM_PAY_RATE_GBP,
   milesFromEvents,
   milesToKm,
+  mileagePay,
   personDutyTotals,
+  invoicesOnCar,
+  seatPayment,
+  shiftSeatPayment,
   timePay,
   transitEventsForLeg,
   isVisibleTransitEvent,
@@ -528,6 +533,52 @@ describe("hours", () => {
     expect(milesFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(156);
     expect(kmFromEvents([{ odometer: 111564 }, { odometer: 111600 }, { odometer: 111720 }])).toBe(milesToKm(156));
     expect(milesFromEvents([{ odometer: 10 }])).toBe(null);
+  });
+
+  it("pays mileage to the driver of that car only, at the company km rate", () => {
+    expect(KM_PAY_RATE_GBP).toBe(0.3);
+    expect(mileagePay(326, TripRole.Driver)).toBe(97.8);
+    expect(mileagePay(326, TripRole.Passenger)).toBeNull();
+    expect(mileagePay(null, TripRole.Driver)).toBeNull();
+    const driver = seatPayment({
+      hours: 5.72,
+      hourlyRate: 14,
+      miles: 202.57,
+      ownerRole: TripRole.Driver,
+      expenses: 0,
+    });
+    expect(driver.timePay).toBe(80.08);
+    expect(driver.km).toBe(milesToKm(202.57));
+    expect(driver.mileagePay).toBe(mileagePay(driver.km, TripRole.Driver));
+    expect(driver.owed).toBe(80.08 + (driver.mileagePay ?? 0));
+    const passenger = seatPayment({
+      hours: 5.72,
+      hourlyRate: 14,
+      miles: 202.57,
+      ownerRole: TripRole.Passenger,
+      expenses: 12,
+    });
+    expect(passenger.mileagePay).toBeNull();
+    expect(passenger.owed).toBe(92.08);
+  });
+
+  it("keeps lead and rear on separate payment sheets", () => {
+    const lead = { id: "a", car_position: "lead" as const };
+    const rear = { id: "b", car_position: "rear" as const };
+    expect(invoicesOnCar([lead, rear], "lead").map((i) => i.id)).toEqual(["a"]);
+    expect(invoicesOnCar([lead, rear], "rear").map((i) => i.id)).toEqual(["b"]);
+    const shift = shiftSeatPayment([
+      { hours: 5, miles: 100, hourlyRate: 14, ownerRole: TripRole.Driver, expenses: 3 },
+      { hours: 4, miles: 40, hourlyRate: 14, ownerRole: TripRole.Driver, expenses: 1 },
+    ]);
+    expect(shift.hours).toBe(9);
+    expect(shift.miles).toBe(140);
+    expect(shift.expenses).toBe(4);
+    const passengerShift = shiftSeatPayment([
+      { hours: 5, miles: 100, hourlyRate: 14, ownerRole: TripRole.Passenger, expenses: 8 },
+    ]);
+    expect(passengerShift.mileagePay).toBeNull();
+    expect(passengerShift.owed).toBe(78);
   });
 
   it("groups reports by shift and totals hours and miles per person across legs", () => {

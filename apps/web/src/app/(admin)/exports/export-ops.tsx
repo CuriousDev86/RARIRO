@@ -89,7 +89,7 @@ export function ExportOps({
       <section>
         <h2 className="font-medium">Accepted reports</h2>
         <p className="mt-2 text-sm text-[#8b9aab]">
-          Grouped by shift. Use Shift invoice for one person’s combined hours and miles. Print PDF is still one leg.
+          Grouped by shift. Shift invoice is the pair in one car. Open the folder for individual Print PDFs per seat and leg.
         </p>
         {ready.length === 0 ? (
           <p className="mt-2 text-sm text-[#8b9aab]">Nothing to print yet. Accept a report on Invoices first.</p>

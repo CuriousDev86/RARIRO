@@ -1,6 +1,8 @@
 import { displayInvoiceTitle } from "@rariro/domain";
-import { getInvoiceForExport } from "@/app/actions/invoices";
+import { getInvoiceForExport, getPaymentProfiles } from "@/app/actions/invoices";
 import { InvoiceBody } from "@/components/invoice-body";
+import { PaymentBlock } from "@/components/payment-block";
+import { invoiceSeatPayment } from "@/lib/invoice-duty";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { PrintActions } from "./print-actions";
@@ -23,6 +25,7 @@ export default async function ExportPrintPage({ params }: { params: Promise<{ in
   const { invoiceId } = await params;
   const { invoice, error } = await getInvoiceForExport(invoiceId);
   if (!invoice) notFound();
+  const [person] = await getPaymentProfiles(invoice.owner_id ? [invoice.owner_id] : []);
 
   const title = displayInvoiceTitle(invoice.title, {
     jobDate: invoice.job_date,
@@ -55,6 +58,7 @@ export default async function ExportPrintPage({ params }: { params: Promise<{ in
       <p className="mt-10 border-t border-black/20 pt-4 text-sm text-neutral-700">
         {partnerRole === "passenger" ? "Passenger" : "Driver"} in this car: {invoice.counterpart_name ?? "—"}
       </p>
+      <PaymentBlock pay={invoiceSeatPayment(invoice)} person={person} ownerRole={invoice.owner_role} />
     </div>
   );
 }

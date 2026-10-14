@@ -1,6 +1,14 @@
 "use client";
 
-import { formatJobDate, groupInvoicesByShift, hoursFromEvents, milesFromEvents, pickVisibleTransitEvents } from "@rariro/domain";
+import {
+  carSeatLabel,
+  formatJobDate,
+  groupInvoicesByShift,
+  hoursFromEvents,
+  milesFromEvents,
+  pickVisibleTransitEvents,
+  uniqueCarPositions,
+} from "@rariro/domain";
 import type { InvoiceListItem } from "@/app/actions/invoices";
 import { useState, type ReactNode } from "react";
 
@@ -82,25 +90,27 @@ export function ShiftInvoiceFolders({
           label={shift.label}
           detail={shift.totalsLabel || undefined}
           extra={
-            shift.legs.length < 2 ? null : (
+            shift.legs.length < 2 || shift.shiftId.startsWith("solo:") ? null : (
               <div className="flex flex-wrap gap-2">
-                {shift.totals.map((person) => {
-                  const ready = shift.invoices.some((inv) => inv.ownerKey === person.ownerKey && inv.shiftInvoiceReady);
+                {uniqueCarPositions(shift.invoices).map((car) => {
+                  const onCar = shift.invoices.filter((inv) => inv.car_position === car);
+                  const owners = [...new Set(onCar.map((inv) => inv.ownerKey))];
+                  const ready = owners.every((id) => onCar.some((inv) => inv.ownerKey === id && inv.shiftInvoiceReady));
                   return ready ? (
                     <a
-                      key={person.ownerKey}
+                      key={car}
                       className="rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white"
-                      href={`/exports/shift/${shift.shiftId}/${person.ownerKey}`}
+                      href={`/exports/shift/${shift.shiftId}/${car}`}
                     >
-                      Shift invoice — {person.ownerName}
+                      Shift invoice — {carSeatLabel(car)}
                     </a>
                   ) : (
                     <a
-                      key={person.ownerKey}
+                      key={car}
                       className="rounded-lg border border-[#243041] px-3 py-2 text-sm"
-                      href={`/exports/shift/${shift.shiftId}/${person.ownerKey}`}
+                      href={`/exports/shift/${shift.shiftId}/${car}`}
                     >
-                      Waiting for remaining legs — {person.ownerName}
+                      Waiting for remaining legs — {carSeatLabel(car)}
                     </a>
                   );
                 })}

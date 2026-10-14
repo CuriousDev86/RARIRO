@@ -1,31 +1,31 @@
 "use client";
 
-import { markInvoiceExported, markShiftPersonExported } from "@/app/actions/invoices";
+import { markInvoiceExported, markShiftCarExported } from "@/app/actions/invoices";
 import { printInvoicePdf } from "@/lib/save-invoice-pdf";
 import { useState } from "react";
 
 export function PrintActions({
   invoiceId,
   shiftId,
-  ownerId,
+  carPosition,
   ready = true,
   fileTitle,
 }: {
   invoiceId?: string;
   shiftId?: string;
-  ownerId?: string;
+  carPosition?: string | null;
   ready?: boolean;
   fileTitle?: string;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const shift = Boolean(shiftId && ownerId);
+  const shift = Boolean(shiftId && carPosition);
 
   return (
     <div className="print:hidden mb-6">
       <p className="mb-3 text-sm text-[#8b9aab]">
         {shift && !ready
-          ? "This is a preview. Accept remaining legs, or retract this person from later legs if they dropped out, then print the shift invoice."
+          ? "This is a preview. Accept remaining legs, or retract someone from later legs if they dropped out, then print the shift invoice."
           : "Opens Print. Choose Save as PDF — the file name is the invoice title. That marks the report exported. Use Safari or Chrome, not the Cursor preview."}
       </p>
       {error ? <p className="mb-3 text-sm text-[#c44b3c]">{error}</p> : null}
@@ -41,7 +41,7 @@ export function PrintActions({
               const title = fileTitle?.trim() || "invoice";
               try {
                 const result = shift
-                  ? await markShiftPersonExported(shiftId as string, ownerId as string)
+                  ? await markShiftCarExported(shiftId as string, carPosition as string)
                   : await markInvoiceExported(invoiceId as string);
                 if (!result.ok) {
                   setError(result.error);

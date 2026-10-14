@@ -15,7 +15,7 @@ export default async function ExportsPage() {
         title="PDFs"
         lead="Print or save a report. Opening it does not finish the job — only Print / save PDF marks it exported. The field user then sees Exported on Past jobs."
         steps={[
-          "Accepted reports — grouped by shift. Shift invoice is the combined duty; Print PDF is one leg.",
+          "Accepted reports — grouped by shift. Shift invoice is one car’s pair across legs. Open a shift for per-leg Print PDF.",
           "Admin reports — ones you filed on Invoices; print here, no phone review.",
           "Already printed — grouped by shift. Open a shift card to print again.",
         ]}

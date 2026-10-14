@@ -42,6 +42,8 @@ export type InvoiceListItem = {
   owner_name: string;
   owner_role: string;
   counterpart_name: string | null;
+  counterpart_id?: string | null;
+  car_position?: string | null;
   assignment_id?: string | null;
   trip_id?: string | null;
   trip_reference: string | null;
@@ -186,6 +188,7 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
         : [];
     const asg = i.assignment_id ? asgById[i.assignment_id] : undefined;
     const car = asg ? carById[asg.carId] : undefined;
+    const carPosition = i.car_position ?? car?.position ?? null;
     const layout =
       i.trip_id && car && ownerId
         ? carTransitLayout({
@@ -199,6 +202,7 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
         : { firstMovement: (i.trip_leg ?? 1) <= 1, includeHomeBase: meta ? meta.last : true };
     return {
       ...i,
+      car_position: carPosition,
       shift_id: meta?.shift_id ?? i.shift_id ?? null,
       include_home_base: layout.includeHomeBase,
       first_movement: layout.firstMovement,
@@ -304,7 +308,7 @@ async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Pr
 }
 
 const invoiceSelect =
-  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_id, trip_reference, route, job_date, trip_leg, title, return_reason, no_expenses, hourly_rate, exported_at";
+  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_id, trip_reference, route, job_date, trip_leg, car_position, title, return_reason, no_expenses, hourly_rate, exported_at";
 
 export async function listWorkingInvoices(): Promise<{ invoices: InvoiceListItem[]; error: string | null }> {
   try {
@@ -559,11 +563,39 @@ export async function getInvoiceForExport(invoiceId: string): Promise<{ invoice:
   }
 }
 
-export async function getShiftPersonInvoices(
+export type PaymentProfile = {
+  id: string;
+  full_name: string;
+  bank_account_name: string | null;
+  bank_sort_code: string | null;
+  bank_account_number: string | null;
+};
+
+export async function getPaymentProfiles(ids: string[]): Promise<PaymentProfile[]> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return [];
+  const { supabase } = await requireAdmin();
+  const { data } = await supabase
+    .from("profiles")
+    .select("id, full_name, bank_account_name, bank_sort_code, bank_account_number")
+    .in("id", unique);
+  return (data ?? []).map((p) => ({
+    id: p.id,
+    full_name: p.full_name,
+    bank_account_name: p.bank_account_name,
+    bank_sort_code: p.bank_sort_code,
+    bank_account_number: p.bank_account_number,
+  }));
+}
+
+export async function getShiftCarInvoices(
   shiftId: string,
-  ownerId: string,
+  carPosition: string,
 ): Promise<{ invoices: InvoiceListItem[]; ready: boolean; error: string | null }> {
   try {
+    if (carPosition !== "lead" && carPosition !== "rear") {
+      return { invoices: [], ready: false, error: "Shift invoice is for one car (lead or rear)." };
+    }
     const { supabase } = await requireAdmin();
     const { data: trips, error: tripError } = await supabase.from("trips").select("id").eq("shift_id", shiftId);
     if (tripError) return { invoices: [], ready: false, error: tripError.message };
@@ -572,16 +604,19 @@ export async function getShiftPersonInvoices(
     const { data, error } = await supabase
       .from("invoices")
       .select(invoiceSelect)
-      .eq("owner_id", ownerId)
       .in("trip_id", tripIds)
       .is("backlog_dismissed_at", null);
     if (error) return { invoices: [], ready: false, error: error.message };
-    const invoices = await hydrateInvoices(supabase, data ?? []);
+    const invoices = (await hydrateInvoices(supabase, data ?? [])).filter((i) => i.car_position === carPosition);
+    const owners = [...new Set(invoices.map((i) => i.owner_id).filter((id): id is string => Boolean(id)))];
+    const ready =
+      owners.length > 0 &&
+      owners.every((id) => invoices.some((i) => i.owner_id === id && i.shift_invoice_ready === true));
     return {
       invoices: invoices.sort((a, b) =>
         compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
       ),
-      ready: invoices[0]?.shift_invoice_ready === true,
+      ready,
       error: null,
     };
   } catch (e) {
@@ -662,15 +697,15 @@ export async function markInvoiceExported(
   }
 }
 
-export async function markShiftPersonExported(
+export async function markShiftCarExported(
   shiftId: string,
-  ownerId: string,
+  carPosition: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { supabase, user } = await requireAdmin();
-  const { invoices, ready, error } = await getShiftPersonInvoices(shiftId, ownerId);
+  const { invoices, ready, error } = await getShiftCarInvoices(shiftId, carPosition);
   if (error) return { ok: false, error };
   if (!ready) {
-    return { ok: false, error: "Waiting for remaining legs on this shift. Accept those reports, or retract this person from later legs if they dropped out." };
+    return { ok: false, error: "Waiting for remaining legs on this shift. Accept those reports, or retract someone from later legs if they dropped out." };
   }
   const exportable = invoices.filter((i) => i.status === InvoiceStatus.Accepted || i.status === InvoiceStatus.Exported);
   if (exportable.length === 0) {
@@ -691,15 +726,19 @@ export async function markShiftPersonExported(
           reference: i.trip_reference ?? "",
         })),
       );
-    await notifyInvoiceOwner({
-      supabase,
-      actorId: user.id,
-      ownerId,
-      invoiceId: pending[0]?.id ?? exportable[0].id,
-      invoiceLabel: label,
-      kind: NoticeKind.InvoiceExported,
-      shift: true,
-    }).catch(() => undefined);
+    const owners = [...new Set(pending.map((i) => i.owner_id).filter((id): id is string => Boolean(id)))];
+    for (const ownerId of owners) {
+      const theirs = pending.find((i) => i.owner_id === ownerId) ?? pending[0];
+      await notifyInvoiceOwner({
+        supabase,
+        actorId: user.id,
+        ownerId,
+        invoiceId: theirs.id,
+        invoiceLabel: label,
+        kind: NoticeKind.InvoiceExported,
+        shift: true,
+      }).catch(() => undefined);
+    }
   }
   return { ok: true };
 }

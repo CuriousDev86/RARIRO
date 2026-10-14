@@ -8,8 +8,9 @@
  * (one-car trips only show Rear). Hours = first event time → last event time,
  * and on a stay-out report through the next start at PUP when that stamp exists.
  *
- * Pay: hours × the owner’s hourly rate (set by admin on People). Mileage photos
- * are not used.
+ * Pay (print only): hours × the owner’s hourly rate (People), plus expenses on
+ * that person’s report. Mileage is driver-only: miles → km × company km rate.
+ * One payment sheet is one car (lead or rear), never both cars added together.
  */
 
 import { shiftLabel } from "./shift";
@@ -536,6 +537,91 @@ export function timePay(hours: number | null, hourlyRate: number | null): number
   return Math.round(hours * hourlyRate * 100) / 100;
 }
 
+/** Company mileage rate for print/export. Field entry stays in miles. */
+export const KM_PAY_RATE_GBP = 0.3;
+
+/** Mileage money is only for the driver of that car. */
+export function mileagePay(km: number | null, ownerRole: string | null | undefined): number | null {
+  if (ownerRole !== TripRole.Driver) return null;
+  if (km == null || !Number.isFinite(km) || km < 0) return null;
+  return Math.round(km * KM_PAY_RATE_GBP * 100) / 100;
+}
+
+export type SeatPayment = {
+  hours: number | null;
+  hourlyRate: number | null;
+  timePay: number | null;
+  miles: number | null;
+  km: number | null;
+  mileagePay: number | null;
+  expenses: number;
+  owed: number | null;
+};
+
+export type SeatPaymentLeg = {
+  hours: number | null;
+  miles: number | null;
+  hourlyRate: number | null;
+  ownerRole: string | null;
+  expenses: number;
+};
+
+export function seatPayment(input: SeatPaymentLeg): SeatPayment {
+  const km = input.miles == null ? null : milesToKm(input.miles);
+  const time = timePay(input.hours, input.hourlyRate);
+  const mileage = mileagePay(km, input.ownerRole);
+  const expenses = Number.isFinite(input.expenses) ? Math.round(input.expenses * 100) / 100 : 0;
+  const owedParts: (number | null)[] = [time, mileage];
+  if (expenses) owedParts.push(expenses);
+  return {
+    hours: input.hours,
+    hourlyRate: input.hourlyRate,
+    timePay: time,
+    miles: input.miles,
+    km,
+    mileagePay: mileage,
+    expenses,
+    owed: sumNullable(owedParts),
+  };
+}
+
+/** One person’s pay across legs in a single car. Driver miles only; never mix cars. */
+export function shiftSeatPayment(legs: SeatPaymentLeg[]): SeatPayment {
+  const hours = sumNullable(legs.map((l) => l.hours));
+  const hourlyRate = legs.find((l) => l.hourlyRate != null)?.hourlyRate ?? null;
+  const driverMiles = sumNullable(legs.filter((l) => l.ownerRole === TripRole.Driver).map((l) => l.miles));
+  const expenses = Math.round(legs.reduce((sum, l) => sum + (Number(l.expenses) || 0), 0) * 100) / 100;
+  const drove = driverMiles != null;
+  return seatPayment({
+    hours,
+    hourlyRate,
+    miles: drove ? driverMiles : null,
+    ownerRole: drove ? TripRole.Driver : (legs[0]?.ownerRole ?? null),
+    expenses,
+  });
+}
+
+export function carSeatLabel(position: string | null | undefined): string {
+  if (position === CarPosition.Lead) return "Lead";
+  if (position === CarPosition.Rear) return "Rear";
+  return "Car";
+}
+
+export function invoicesOnCar<T extends { car_position?: string | null; carPosition?: string | null }>(
+  invoices: T[],
+  car: string,
+): T[] {
+  return invoices.filter((i) => (i.car_position ?? i.carPosition ?? null) === car);
+}
+
+export function uniqueCarPositions<T extends { car_position?: string | null }>(invoices: T[]): CarPosition[] {
+  const found = new Set<CarPosition>();
+  for (const i of invoices) {
+    if (i.car_position === CarPosition.Lead || i.car_position === CarPosition.Rear) found.add(i.car_position);
+  }
+  return [CarPosition.Lead, CarPosition.Rear].filter((p) => found.has(p));
+}
+
 export function serializeForCompare(
   invoice: Pick<
     Invoice,
@@ -580,6 +666,7 @@ export type InvoiceShiftSlice = {
   ownerName: string;
   hours: number | null;
   miles: number | null;
+  car_position?: string | null;
   shiftCardLabel?: string | null;
   shiftInvoiceReady?: boolean;
 };
