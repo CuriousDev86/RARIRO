@@ -1,28 +1,21 @@
-import {
-  hoursFromEvents,
-  milesFromEvents,
-  pickVisibleTransitEvents,
-  seatPayment,
-  shiftSeatPayment,
-  type SeatPayment,
-} from "@rariro/domain";
+import { reportHours, reportMiles, seatPayment, shiftSeatPayment, type ReportTiming, type SeatPayment } from "@rariro/domain";
 import type { InvoiceListItem } from "@/app/actions/invoices";
 
-function visibleEvents(inv: InvoiceListItem) {
-  return pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
+export function invoiceTiming(inv: InvoiceListItem): ReportTiming {
+  return {
+    events: inv.events,
+    includeHomeBase: inv.include_home_base !== false,
     firstMovement: inv.first_movement !== false,
-  });
+    paidUntilOccurredAt: inv.paid_until_occurred_at,
+  };
 }
 
 export function invoiceSeatPayment(inv: InvoiceListItem): SeatPayment {
-  const events = visibleEvents(inv);
+  const timing = invoiceTiming(inv);
   const expenses = inv.no_expenses ? 0 : inv.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   return seatPayment({
-    hours: hoursFromEvents(
-      events.map((e) => ({ occurredAt: e.occurred_at })),
-      inv.include_home_base === false ? inv.paid_until_occurred_at : null,
-    ),
-    miles: milesFromEvents(events.map((e) => ({ odometer: e.odometer }))),
+    hours: reportHours(timing),
+    miles: reportMiles(timing),
     hourlyRate: inv.hourly_rate,
     ownerRole: inv.owner_role,
     expenses,

@@ -4,15 +4,16 @@ import {
   carSeatLabel,
   formatJobDate,
   groupInvoicesByShift,
-  hoursFromEvents,
-  milesFromEvents,
-  pickVisibleTransitEvents,
+  reportHours,
+  reportMiles,
   uniqueCarPositions,
 } from "@rariro/domain";
 import type { InvoiceListItem } from "@/app/actions/invoices";
+import { invoiceTiming } from "@/lib/invoice-duty";
 import { useState, type ReactNode } from "react";
 
 function slice(inv: InvoiceListItem) {
+  const timing = invoiceTiming(inv);
   return {
     ...inv,
     shiftId: inv.shift_id ?? null,
@@ -21,17 +22,8 @@ function slice(inv: InvoiceListItem) {
     tripReference: inv.trip_reference,
     ownerKey: inv.owner_id ?? inv.owner_name,
     ownerName: inv.owner_name,
-    hours: hoursFromEvents(
-      pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
-        firstMovement: inv.first_movement !== false,
-      }).map((e) => ({ occurredAt: e.occurred_at })),
-      inv.include_home_base === false ? inv.paid_until_occurred_at : null,
-    ),
-    miles: milesFromEvents(
-      pickVisibleTransitEvents(inv.events, inv.include_home_base !== false, {
-        firstMovement: inv.first_movement !== false,
-      }).map((e) => ({ odometer: e.odometer })),
-    ),
+    hours: reportHours(timing),
+    miles: reportMiles(timing),
     shiftCardLabel: inv.shift_label,
     shiftInvoiceReady: inv.shift_invoice_ready,
   };

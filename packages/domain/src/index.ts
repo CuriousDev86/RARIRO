@@ -8,5 +8,6 @@ export * from "./trip";
 export * from "./shift";
 export * from "./profile";
 export * from "./invoice";
+export * from "./pair";
 export * from "./rules";
 export * from "./notice";
