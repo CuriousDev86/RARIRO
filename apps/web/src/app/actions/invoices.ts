@@ -918,7 +918,7 @@ export async function markShiftCarExported(
   return { ok: true };
 }
 
-export async function acceptInvoice(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function acceptInvoice(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const { supabase, user } = await requireAdmin();
     const { data: invoice } = await supabase.from("invoices").select("id, origin, status").eq("id", invoiceId).single();
@@ -935,7 +935,7 @@ export async function acceptInvoice(invoiceId: string): Promise<{ ok: true } | {
   }
 }
 
-export async function returnInvoice(
+async function returnInvoice(
   invoiceId: string,
   reason: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {

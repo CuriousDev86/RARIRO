@@ -117,11 +117,6 @@ export function canMarkReady(mine: PairSeat, partner: PairSeat | null): ReadyChe
   return { ok: true, sendNow: true };
 }
 
-export function canRetractReady(mine: PairSeat): { ok: true } | { ok: false; reason: string } {
-  if (!seatIsReady(mine)) return { ok: false, reason: "There is nothing to retract." };
-  return { ok: true };
-}
-
 export type PairSeatState = "draft" | "returned" | "waiting_for_partner" | "partner_ready" | "sent";
 
 export function pairSeatState(mine: PairSeat, partner: PairSeat | null): PairSeatState {

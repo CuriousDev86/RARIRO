@@ -632,8 +632,8 @@ begin
   if OLD.status in ('draft', 'returned') and NEW.status = OLD.status then
     return NEW;
   end if;
-  if OLD.status in ('draft', 'returned') and NEW.status = 'in_review' then
-    return NEW;
+  if NEW.status = 'in_review' then
+    raise exception 'press Ready to send this report — update the app if you do not see it';
   end if;
   raise exception 'invalid invoice update';
 end;

@@ -607,13 +607,6 @@ export function carSeatLabel(position: string | null | undefined): string {
   return "Car";
 }
 
-export function invoicesOnCar<T extends { car_position?: string | null; carPosition?: string | null }>(
-  invoices: T[],
-  car: string,
-): T[] {
-  return invoices.filter((i) => (i.car_position ?? i.carPosition ?? null) === car);
-}
-
 export function uniqueCarPositions<T extends { car_position?: string | null }>(invoices: T[]): CarPosition[] {
   const found = new Set<CarPosition>();
   for (const i of invoices) {

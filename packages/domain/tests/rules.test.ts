@@ -47,7 +47,6 @@ import {
   milesToKm,
   mileagePay,
   personDutyTotals,
-  invoicesOnCar,
   seatPayment,
   shiftSeatPayment,
   timePay,
@@ -562,11 +561,7 @@ describe("hours", () => {
     expect(passenger.owed).toBe(92.08);
   });
 
-  it("keeps lead and rear on separate payment sheets", () => {
-    const lead = { id: "a", car_position: "lead" as const };
-    const rear = { id: "b", car_position: "rear" as const };
-    expect(invoicesOnCar([lead, rear], "lead").map((i) => i.id)).toEqual(["a"]);
-    expect(invoicesOnCar([lead, rear], "rear").map((i) => i.id)).toEqual(["b"]);
+  it("totals one person across legs, with mileage only for driving", () => {
     const shift = shiftSeatPayment([
       { hours: 5, miles: 100, hourlyRate: 14, ownerRole: TripRole.Driver, expenses: 3 },
       { hours: 4, miles: 40, hourlyRate: 14, ownerRole: TripRole.Driver, expenses: 1 },

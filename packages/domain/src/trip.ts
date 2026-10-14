@@ -400,11 +400,6 @@ export function tripCrewReadyToStart(
   return onTrip.every((a) => a.status !== AssignmentStatus.PendingAccept);
 }
 
-/** Delete wipes the trip from every account, including Live. It does not become Past jobs. */
-export function canAdminDeleteTrip(_assignments: Pick<Assignment, "status">[]): { ok: true } {
-  return { ok: true };
-}
-
 export function canForfeitAssignment(actor: Actor, assignment: Assignment): { ok: true } | { ok: false; reason: string } {
   if (!isFieldAccount(actor.accountRole) || actor.id !== assignment.userId) {
     return { ok: false, reason: "Only the assigned person can forfeit this trip." };

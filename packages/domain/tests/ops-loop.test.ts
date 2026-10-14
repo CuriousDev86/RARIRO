@@ -12,7 +12,6 @@ import {
   TripRole,
   TripStatus,
   canAcceptInvoice,
-  canAdminDeleteTrip,
   canCopyJourneyToPartnerDraft,
   canEditInvoice,
   canExport,
@@ -115,11 +114,6 @@ describe("two-car live lock", () => {
     expect(tripCrewReadyToStart(trip.id, ready)).toBe(true);
     expect(canStartAssignment(rearDrv, ready[2], ready, { "trip-1": trip }).ok).toBe(true);
     expect(canStartAssignment(leadDrv, ready[0], ready, { "trip-1": trip }).ok).toBe(true);
-  });
-
-  it("lets admin delete a trip even while someone is live", () => {
-    expect(canAdminDeleteTrip(crew).ok).toBe(true);
-    expect(canAdminDeleteTrip([...crew, asg({ id: "live", status: AssignmentStatus.Live })]).ok).toBe(true);
   });
 });
 

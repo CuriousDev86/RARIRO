@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 import {
   AssignmentStatus,
   assignmentStatusAfterCloseAsHistory,
-  canAdminDeleteTrip,
   canCloseTripAsHistory,
   canDiscardIncompleteTrip,
   crewAfterCloseAsHistory,
@@ -52,7 +51,6 @@ describe("admin close as history", () => {
 describe("admin delete trip", () => {
   it("allows delete while seats are live so the trip is removed, not saved as Past jobs", () => {
     const liveCrew = [{ status: AssignmentStatus.Live }, { status: AssignmentStatus.Accepted }];
-    expect(canAdminDeleteTrip(liveCrew).ok).toBe(true);
     expect(liveCrew.every((a) => isPastJobAssignmentStatus(a.status))).toBe(false);
     expect(PAST_JOB_ASSIGNMENT_STATUSES).toEqual([AssignmentStatus.Completed, AssignmentStatus.Forfeited]);
     expect(canDiscardIncompleteTrip(liveCrew).ok).toBe(false);

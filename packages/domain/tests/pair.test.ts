@@ -3,13 +3,13 @@ import {
   InvoiceStatus,
   TripRole,
   canMarkReady,
-  canRetractReady,
   groupCarLegs,
   hoursMatch,
   shiftCarBlockNeedsAdmin,
   pairSeatState,
   reportHours,
   reportMiles,
+  seatIsReady,
   shiftCarInvoiceBlocks,
   type PairSeat,
 } from "../src";
@@ -122,9 +122,9 @@ describe("driver and passenger send together", () => {
   });
 
   it("lets a ready seat retract until the pair is sent", () => {
-    expect(canRetractReady(seat({ readyAt: "2026-10-13T22:00:00Z" })).ok).toBe(true);
-    expect(canRetractReady(seat()).ok).toBe(false);
-    expect(canRetractReady(seat({ status: InvoiceStatus.InReview, readyAt: "2026-10-13T22:00:00Z" })).ok).toBe(false);
+    expect(seatIsReady(seat({ readyAt: "2026-10-13T22:00:00Z" }))).toBe(true);
+    expect(seatIsReady(seat())).toBe(false);
+    expect(seatIsReady(seat({ status: InvoiceStatus.InReview, readyAt: "2026-10-13T22:00:00Z" }))).toBe(false);
   });
 
   it("shows each seat where the pair is", () => {

@@ -21,7 +21,6 @@ import {
   canForfeitAssignment,
   canRetractAssignment,
   canPullCounterpartLive,
-  canAdminDeleteTrip,
   canStartAssignment,
   tripCrewReadyToStart,
   shouldGoLiveOnAccept,
@@ -218,13 +217,6 @@ describe("assignments", () => {
         { "trip-1": leg1, "trip-2": leg2 },
       ).ok,
     ).toBe(true);
-  });
-
-  it("lets admin delete a trip even if someone is still live", () => {
-    expect(canAdminDeleteTrip([{ status: AssignmentStatus.Completed }, { status: AssignmentStatus.Forfeited }]).ok).toBe(
-      true,
-    );
-    expect(canAdminDeleteTrip([{ status: AssignmentStatus.Live }]).ok).toBe(true);
   });
 
   it("lets the field user forfeit a live trip and lets admin retract anything except live", () => {

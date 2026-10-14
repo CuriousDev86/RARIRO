@@ -13,7 +13,7 @@ function unitTitle(inv: InvoiceListItem) {
 }
 
 /** Red on the dashboard only. Null when the hours agree or one side is unknown. */
-export function unitHoursWarning(unit: CarLegUnit<InvoiceListItem>): string | null {
+function unitHoursWarning(unit: CarLegUnit<InvoiceListItem>): string | null {
   if (!unit.driver || !unit.passenger) return null;
   const d = invoiceSeatPayment(unit.driver).hours;
   const p = invoiceSeatPayment(unit.passenger).hours;
