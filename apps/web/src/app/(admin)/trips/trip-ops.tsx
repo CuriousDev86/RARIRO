@@ -196,8 +196,11 @@ function TripCard({
                   <p className="font-medium capitalize">{car.position} car</p>
                   <StatusPill status={carJobStatus(seats)} />
                 </div>
-                <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "—"}</p>
-                <DriverDetails person={driverPerson} />
+                {driverPerson ? (
+                  <DriverDetails person={driverPerson} />
+                ) : (
+                  <p className="text-sm text-[#8b9aab]">{car.vehicle_label ?? "No driver on this car"}</p>
+                )}
                 <ul className="mt-2 space-y-1 text-sm">
                   {seats.map((s) => (
                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2">
