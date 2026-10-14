@@ -8,9 +8,7 @@ module.exports = {
   userInterfaceStyle: "dark",
   icon: "./assets/icon.png",
   splash: {
-    image: "./assets/splash.png",
     backgroundColor: "#0c1117",
-    resizeMode: "contain",
   },
   ios: {
     supportsTablet: true,
