@@ -1,5 +1,5 @@
 import { carSeatLabel, displayInvoiceTitle, formatJobDate } from "@rariro/domain";
-import { getCarLegInvoices, getPaymentProfiles, type InvoiceListItem } from "@/app/actions/invoices";
+import { getCarLegInvoices, paymentProfilesFor, type InvoiceListItem } from "@/app/actions/invoices";
 import { CarLegBody, crewLine } from "@/components/car-leg-body";
 import { CarPaymentBlock } from "@/components/payment-block";
 import { invoiceSeatPayment } from "@/lib/invoice-duty";
@@ -41,7 +41,7 @@ export default async function CarLegPrintPage({
   const { invoices, ready, error } = await getCarLegInvoices(tripId, carPosition);
   if (!invoices.length) notFound();
   const lead = invoices[0];
-  const profiles = await getPaymentProfiles(invoices.map((i) => i.owner_id ?? ""));
+  const profiles = await paymentProfilesFor(invoices);
   const profileById = Object.fromEntries(profiles.map((p) => [p.id, p]));
 
   return (

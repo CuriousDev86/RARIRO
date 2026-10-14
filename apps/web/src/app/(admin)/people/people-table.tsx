@@ -10,6 +10,7 @@ export function PeopleTable({ people, currentUserId }: { people: PersonRow[]; cu
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<PersonRow | null>(null);
   const [editing, setEditing] = useState<PersonRow | null>(null);
+  const [recordsSaved, setRecordsSaved] = useState(false);
 
   async function onConfirm() {
     if (!confirming) return;
@@ -93,6 +94,7 @@ export function PeopleTable({ people, currentUserId }: { people: PersonRow[]; cu
                         className="rounded-lg border border-[#243041] px-3 py-1.5 text-[#f0a090]"
                         onClick={() => {
                           setError(null);
+                          setRecordsSaved(false);
                           setConfirming(p);
                         }}
                       >
@@ -134,15 +136,42 @@ export function PeopleTable({ people, currentUserId }: { people: PersonRow[]; cu
           <div className="max-w-lg rounded-xl border border-[#243041] bg-[#151c24] p-5">
             <h2 className="font-medium">Delete {confirming.full_name}?</h2>
             <p className="mt-3 text-sm text-[#8b9aab]">This cannot be undone.</p>
+            {confirming.account_role === "field" ? (
+              <div className="mt-4 rounded-lg border border-[#c44b3c] bg-[#3a1c18] p-3 text-sm">
+                <p className="font-medium text-[#f0a090]">Download their reports first</p>
+                <p className="mt-1 text-[#e8eef4]">
+                  Every report {confirming.full_name} filed is deleted with the account — including ones already
+                  printed and paid. Save a copy for your records before you continue.
+                </p>
+                <a
+                  href={`/people/${confirming.id}/records`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-3 inline-block rounded-lg bg-[#c44b3c] px-3 py-2 font-medium text-white"
+                >
+                  Open all reports to save as PDF
+                </a>
+                <label className="mt-3 flex items-start gap-2 text-[#e8eef4]">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={recordsSaved}
+                    onChange={(e) => setRecordsSaved(e.target.checked)}
+                  />
+                  I have saved their reports (or I don’t need them)
+                </label>
+              </div>
+            ) : null}
             <p className="mt-3 text-sm">Removed with this account:</p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#8b9aab]">
               <li>Login, profile, phone, personal car, and bank details</li>
-              <li>Every invoice they filed or created, including journey times, mileage, and expenses</li>
+              <li>Every report in their name, including journey times, mileage, expenses, and printed ones</li>
               <li>Their seats on trips — they leave those jobs</li>
             </ul>
             <p className="mt-3 text-sm">Left in place:</p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#8b9aab]">
               <li>The trips themselves, and everyone else still on them</li>
+              <li>Reports this person filed for others as an admin — they move to you</li>
               <li>
                 Other people’s invoices that named them as driver or passenger. Those reports stay, and the name can
                 remain on the report. The link to this login is removed.
@@ -160,7 +189,7 @@ export function PeopleTable({ people, currentUserId }: { people: PersonRow[]; cu
               <button
                 type="button"
                 className="rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
-                disabled={pendingId === confirming.id}
+                disabled={pendingId === confirming.id || (confirming.account_role === "field" && !recordsSaved)}
                 onClick={() => void onConfirm()}
               >
                 {pendingId === confirming.id ? "Deleting…" : "Delete this person"}

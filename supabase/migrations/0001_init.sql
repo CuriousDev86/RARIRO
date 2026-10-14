@@ -118,6 +118,7 @@ create table public.invoices (
   export_kind public.export_kind,
   exported_at timestamptz,
   exported_by uuid references public.profiles (id),
+  printed_snapshot jsonb,
   created_by uuid not null references public.profiles (id),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

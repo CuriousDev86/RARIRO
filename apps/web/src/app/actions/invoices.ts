@@ -77,7 +77,42 @@ export type InvoiceListItem = {
   files_separately?: boolean;
   /** Crews on this shift that get a shift invoice, with why each is blocked. Dashboard only. */
   shift_crews?: ShiftCrewSummary[];
+  /** Exported report: bank details as they were on the printed copy. */
+  printed_payment?: PaymentProfile | null;
 };
+
+type PrintedSnapshot = { invoice: InvoiceListItem; payment: PaymentProfile | null };
+
+/** Fields that stay live on an exported report; everything else comes from the printed copy. */
+function withPrintedCopy(live: InvoiceListItem, snap: PrintedSnapshot): InvoiceListItem {
+  return {
+    ...live,
+    ...snap.invoice,
+    id: live.id,
+    status: live.status,
+    exported_at: live.exported_at,
+    shift_id: live.shift_id,
+    shift_crews: live.shift_crews,
+    shift_invoice_ready: live.shift_invoice_ready,
+    printed_payment: snap.payment,
+  };
+}
+
+async function applyPrintedSnapshots(supabase: SupabaseClient, invoices: InvoiceListItem[]): Promise<InvoiceListItem[]> {
+  const exported = invoices.filter((i) => i.status === InvoiceStatus.Exported).map((i) => i.id);
+  if (exported.length === 0) return invoices;
+  const { data, error } = await supabase.from("invoices").select("id, printed_snapshot").in("id", exported);
+  if (error) return invoices;
+  const byId = new Map(
+    (data ?? [])
+      .filter((r) => r.printed_snapshot && (r.printed_snapshot as PrintedSnapshot).invoice)
+      .map((r) => [r.id as string, r.printed_snapshot as PrintedSnapshot]),
+  );
+  return invoices.map((i) => {
+    const snap = byId.get(i.id);
+    return snap ? withPrintedCopy(i, snap) : i;
+  });
+}
 
 export type ShiftCrewSummary = {
   key: string;
@@ -423,11 +458,15 @@ async function attachStayOutPaidUntil(
   });
 }
 
-async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
+async function hydrateLive(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
   return attachStayOutPaidUntil(
     supabase,
     await attachShiftIds(supabase, await applyLiveProfileNames(supabase, await attachBodies(supabase, rows))),
   );
+}
+
+async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
+  return applyPrintedSnapshots(supabase, await hydrateLive(supabase, rows));
 }
 
 const invoiceSelect =
@@ -724,6 +763,40 @@ export async function getPaymentProfiles(ids: string[]): Promise<PaymentProfile[
   }));
 }
 
+/** Bank details for a PDF: the printed copy for exported reports, live profile otherwise. */
+export async function paymentProfilesFor(invoices: InvoiceListItem[]): Promise<PaymentProfile[]> {
+  const frozen = new Map<string, PaymentProfile>();
+  for (const i of invoices) {
+    if (i.owner_id && i.printed_payment && !frozen.has(i.owner_id)) frozen.set(i.owner_id, i.printed_payment);
+  }
+  const liveIds = [...new Set(invoices.map((i) => i.owner_id).filter((id): id is string => Boolean(id) && !frozen.has(id!)))];
+  return [...frozen.values(), ...(await getPaymentProfiles(liveIds))];
+}
+
+/** Every report a person has, any status — for keeping records before their account is deleted. */
+export async function listInvoicesForOwner(
+  ownerId: string,
+): Promise<{ invoices: InvoiceListItem[]; ownerName: string | null; error: string | null }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const [{ data, error }, { data: owner }] = await Promise.all([
+      supabase.from("invoices").select(invoiceSelect).eq("owner_id", ownerId),
+      supabase.from("profiles").select("full_name").eq("id", ownerId).maybeSingle(),
+    ]);
+    if (error) return { invoices: [], ownerName: owner?.full_name ?? null, error: error.message };
+    const invoices = await hydrateInvoices(supabase, data ?? []);
+    return {
+      invoices: invoices.sort((a, b) =>
+        compareJobThenLeg({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
+      ),
+      ownerName: owner?.full_name ?? null,
+      error: null,
+    };
+  } catch (e) {
+    return { invoices: [], ownerName: null, error: e instanceof Error ? e.message : "Failed to load reports." };
+  }
+}
+
 export type ShiftCrewInvoice = {
   invoices: InvoiceListItem[];
   crew: ShiftCrew | null;
@@ -895,6 +968,12 @@ export async function markInvoiceExported(
       return { ok: false, error: "This invoice cannot be exported yet." };
     }
     const next = nextStatusAfterExport(invoice);
+    const { data: row } = await supabase.from("invoices").select(invoiceSelect).eq("id", invoiceId).single();
+    const [printed] = row ? await hydrateLive(supabase, [row]) : [];
+    if (!printed) return { ok: false, error: "Could not read the report to save the printed copy." };
+    const [payment] = await getPaymentProfiles(invoice.owner_id ? [invoice.owner_id] : []);
+    const { shift_crews: _crews, ...frozen } = printed;
+    const snapshot: PrintedSnapshot = { invoice: frozen, payment: payment ?? null };
     const { error } = await supabase
       .from("invoices")
       .update({
@@ -902,9 +981,17 @@ export async function markInvoiceExported(
         export_kind: next.exportKind,
         exported_at: new Date().toISOString(),
         exported_by: user.id,
+        printed_snapshot: snapshot,
       })
       .eq("id", invoiceId);
-    if (error) return { ok: false, error: error.message };
+    if (error) {
+      return {
+        ok: false,
+        error: error.message.includes("printed_snapshot")
+          ? "Run SQL 0045 in Supabase so the printed copy can be saved, then print again."
+          : error.message,
+      };
+    }
     if (opts?.notify !== false) {
       await notifyInvoiceOwner({
         supabase,

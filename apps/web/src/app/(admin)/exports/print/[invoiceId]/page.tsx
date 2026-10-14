@@ -1,5 +1,5 @@
 import { displayInvoiceTitle } from "@rariro/domain";
-import { getInvoiceForExport, getPaymentProfiles } from "@/app/actions/invoices";
+import { getInvoiceForExport, paymentProfilesFor } from "@/app/actions/invoices";
 import { InvoiceBody } from "@/components/invoice-body";
 import { PaymentBlock } from "@/components/payment-block";
 import { invoiceSeatPayment } from "@/lib/invoice-duty";
@@ -25,7 +25,7 @@ export default async function ExportPrintPage({ params }: { params: Promise<{ in
   const { invoiceId } = await params;
   const { invoice, error } = await getInvoiceForExport(invoiceId);
   if (!invoice) notFound();
-  const [person] = await getPaymentProfiles(invoice.owner_id ? [invoice.owner_id] : []);
+  const [person] = await paymentProfilesFor([invoice]);
 
   const title = displayInvoiceTitle(invoice.title, {
     jobDate: invoice.job_date,

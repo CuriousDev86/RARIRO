@@ -7,7 +7,7 @@ import {
   sumNullable,
   TripRole,
 } from "@rariro/domain";
-import { getPaymentProfiles, getShiftCrewInvoices, type ShiftCrewInvoice } from "@/app/actions/invoices";
+import { getShiftCrewInvoices, paymentProfilesFor, type ShiftCrewInvoice } from "@/app/actions/invoices";
 import { CarLegBody, crewLine } from "@/components/car-leg-body";
 import { CarPaymentBlock } from "@/components/payment-block";
 import { invoiceSeatPayment, invoicesSeatPayment } from "@/lib/invoice-duty";
@@ -82,7 +82,7 @@ export default async function ShiftInvoicePrintPage({
     })
     .sort((a, b) => (a.id === first?.driverId ? -1 : b.id === first?.driverId ? 1 : 0));
   const seatsSwap = crew.legs.some((l) => l.driverId !== first?.driverId);
-  const profiles = await getPaymentProfiles(members.map((m) => m.id));
+  const profiles = await paymentProfilesFor(invoices);
   const profileById = Object.fromEntries(profiles.map((p) => [p.id, p]));
   const title = shiftPdfTitle(result);
 
