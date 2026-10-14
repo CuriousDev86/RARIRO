@@ -1,80 +1,43 @@
 "use client";
 
-import { formatJobDate } from "@rariro/domain";
-import { acceptInvoice, returnInvoice, type InvoiceListItem } from "@/app/actions/invoices";
-import { InvoiceBody } from "@/components/invoice-body";
+import type { CarLegUnit } from "@rariro/domain";
+import { acceptInvoices, returnInvoices, type InvoiceListItem } from "@/app/actions/invoices";
+import { CarLegCard, seatStateLine } from "@/components/car-leg-card";
 import { ShiftInvoiceFolders } from "@/components/shift-invoice-folders";
-import { StatusPill } from "@/components/status-pill";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
-function invoiceLabel(inv: InvoiceListItem) {
-  return inv.title ?? `${formatJobDate(inv.job_date)} · ${inv.trip_reference ?? "No reference"}`;
-}
+type Unit = CarLegUnit<InvoiceListItem>;
 
-function InvoiceBanner({
-  inv,
-  open,
-  onToggle,
-  summary,
-  children,
-}: {
-  inv: InvoiceListItem;
-  open: boolean;
-  onToggle: () => void;
-  summary?: ReactNode;
-  children?: ReactNode;
-}) {
-  return (
-    <li className="rounded-xl border border-[#243041] bg-[#151c24]">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusPill status={inv.status} kind="invoice" />
-            {inv.status === "accepted" && inv.shift_id && inv.shift_invoice_ready === false ? (
-              <StatusPill status="waiting_shift" />
-            ) : null}
-            {inv.origin === "admin" ? <StatusPill status="admin_invoice" /> : !inv.assignment_id ? <StatusPill status="custom" /> : null}
-            <span className="text-xs uppercase tracking-wide text-[#8b9aab]">{inv.owner_role}</span>
-          </div>
-          <p className="mt-1 font-medium">{invoiceLabel(inv)}</p>
-          {summary}
-        </div>
-        <button
-          type="button"
-          className="shrink-0 rounded-lg border border-[#243041] px-3 py-2 text-sm"
-          onClick={onToggle}
-        >
-          {open ? "Hide report" : "View report"}
-        </button>
-      </div>
-      {open ? <div className="border-t border-[#243041] px-5 py-4">{children}</div> : null}
-    </li>
-  );
+function useOpenKeys() {
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
+  return {
+    isOpen: (key: string) => openKeys.includes(key),
+    toggle: (key: string) => setOpenKeys((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key])),
+  };
 }
 
 export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [openIds, setOpenIds] = useState<string[]>([]);
+  const open = useOpenKeys();
 
-  function toggle(id: string) {
-    setOpenIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
-  }
-
-  async function onAccept(id: string) {
+  async function onAccept(unit: Unit) {
     setError(null);
-    const result = await acceptInvoice(id);
+    const result = await acceptInvoices(unit.invoices.map((i) => i.id));
     if (!result.ok) setError(result.error);
     else router.refresh();
   }
 
-  async function onReturn(e: React.FormEvent<HTMLFormElement>, id: string) {
+  async function onReturn(e: React.FormEvent<HTMLFormElement>, unit: Unit) {
     e.preventDefault();
     const form = e.currentTarget;
     setError(null);
     const reason = String(new FormData(form).get("reason") ?? "");
-    const result = await returnInvoice(id, reason);
+    const result = await returnInvoices(
+      unit.invoices.map((i) => i.id),
+      reason,
+    );
     if (!result.ok) setError(result.error);
     else {
       form.reset();
@@ -95,38 +58,31 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
       <section>
         <h2 className="font-medium">In review</h2>
         <p className="mt-2 text-sm text-[#8b9aab]">
-          Waiting for you. Grouped by shift with hours and miles per person. Open a report, then Accept or Return.
-          Shift invoice is the combined duty for one person.
+          Waiting for you. One card per car per leg — the driver and passenger together. Accept or Return applies to
+          both. A seat that filed separately has its own card.
         </p>
         {inReview.length === 0 ? (
-          <p className="mt-2 text-sm text-[#8b9aab]">Nothing waiting. Refresh after someone sends a report from the phone.</p>
+          <p className="mt-2 text-sm text-[#8b9aab]">Nothing waiting. Refresh after a car sends its reports from the phone.</p>
         ) : (
           <ShiftInvoiceFolders
             invoices={inReview}
             countNoun="in review"
-            renderInvoice={(inv) => (
-              <InvoiceBanner
-                key={inv.id}
-                inv={inv}
-                open={openIds.includes(inv.id)}
-                onToggle={() => toggle(inv.id)}
-                summary={
-                  <p className="mt-1 text-sm text-[#8b9aab]">
-                    {inv.owner_name}
-                    {inv.counterpart_name ? ` · with ${inv.counterpart_name}` : ""}
-                  </p>
-                }
+            renderUnit={(unit) => (
+              <CarLegCard
+                key={unit.key}
+                unit={unit}
+                open={open.isOpen(unit.key)}
+                onToggle={() => open.toggle(unit.key)}
               >
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
                 <div className="mt-4 flex flex-wrap items-start gap-3">
                   <button
                     type="button"
                     className="rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white"
-                    onClick={() => onAccept(inv.id)}
+                    onClick={() => onAccept(unit)}
                   >
-                    Accept
+                    {unit.invoices.length > 1 ? "Accept both" : "Accept"}
                   </button>
-                  <form className="flex flex-wrap gap-2" onSubmit={(e) => onReturn(e, inv.id)}>
+                  <form className="flex flex-wrap gap-2" onSubmit={(e) => onReturn(e, unit)}>
                     <input
                       name="reason"
                       required
@@ -134,11 +90,11 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
                       className="min-w-56 rounded-lg border border-[#243041] bg-[#0c1117] px-3 py-2 text-sm"
                     />
                     <button type="submit" className="rounded-lg border border-[#243041] px-3 py-2 text-sm">
-                      Return
+                      {unit.invoices.length > 1 ? "Return both" : "Return"}
                     </button>
                   </form>
                 </div>
-              </InvoiceBanner>
+              </CarLegCard>
             )}
           />
         )}
@@ -146,53 +102,45 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
       {returned.length > 0 ? (
         <section>
           <h2 className="font-medium">Returned</h2>
-          <p className="mt-2 text-sm text-[#8b9aab]">Sent back. They update it on the phone and send it again.</p>
-          <ul className="mt-4 space-y-3">
-            {returned.map((inv) => (
-              <InvoiceBanner
-                key={inv.id}
-                inv={inv}
-                open={openIds.includes(inv.id)}
-                onToggle={() => toggle(inv.id)}
+          <p className="mt-2 text-sm text-[#8b9aab]">
+            Sent back. They fix it on the phone and both press Ready again.
+          </p>
+          <ShiftInvoiceFolders
+            invoices={returned}
+            countNoun="returned"
+            renderUnit={(unit) => (
+              <CarLegCard
+                key={unit.key}
+                unit={unit}
+                open={open.isOpen(unit.key)}
+                onToggle={() => open.toggle(unit.key)}
                 summary={
-                  <p className="mt-1 text-sm text-[#8b9aab]">
-                    {inv.owner_name}
-                    {inv.return_reason ? ` · ${inv.return_reason}` : ""}
-                  </p>
+                  unit.invoices[0]?.return_reason ? (
+                    <p className="mt-1 text-sm text-[#f0a090]">{unit.invoices[0].return_reason}</p>
+                  ) : null
                 }
-              >
-                {inv.return_reason ? <p className="mb-3 text-sm text-[#f0a090]">{inv.return_reason}</p> : null}
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
-              </InvoiceBanner>
-            ))}
-          </ul>
+              />
+            )}
+          />
         </section>
       ) : null}
       {accepted.length > 0 ? (
         <section>
           <h2 className="font-medium">Accepted</h2>
           <p className="mt-2 text-sm text-[#8b9aab]">
-            Accepted legs wait here until that person is done on the shift. If they dropped out, Unassign them on later
+            Accepted legs wait here until the car is done on the shift. If someone dropped out, Unassign them on later
             legs on Trips, then Shift invoice unlocks.
           </p>
           <ShiftInvoiceFolders
             invoices={accepted}
             countNoun="accepted"
-            renderInvoice={(inv) => (
-              <InvoiceBanner
-                key={inv.id}
-                inv={inv}
-                open={openIds.includes(inv.id)}
-                onToggle={() => toggle(inv.id)}
-                summary={
-                  <p className="mt-1 text-sm text-[#8b9aab]">
-                    {inv.owner_name}
-                    {inv.counterpart_name ? ` · with ${inv.counterpart_name}` : ""}
-                  </p>
-                }
-              >
-                <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
-              </InvoiceBanner>
+            renderUnit={(unit) => (
+              <CarLegCard
+                key={unit.key}
+                unit={unit}
+                open={open.isOpen(unit.key)}
+                onToggle={() => open.toggle(unit.key)}
+              />
             )}
           />
         </section>
@@ -203,27 +151,25 @@ export function InvoiceOps({ invoices }: { invoices: InvoiceListItem[] }) {
 
 export function StaffDrafts({ invoices }: { invoices: InvoiceListItem[] }) {
   const drafts = invoices.filter((i) => i.status === "draft");
-  const [openIds, setOpenIds] = useState<string[]>([]);
+  const open = useOpenKeys();
 
   if (drafts.length === 0) return null;
 
   return (
     <section className="mt-10">
       <h2 className="font-medium">Drafts (not sent)</h2>
-      <p className="mt-2 text-sm text-[#8b9aab]">Still on the phone. Grouped by shift.</p>
+      <p className="mt-2 text-sm text-[#8b9aab]">Still on the phone. A car sends once both seats press Ready.</p>
       <ShiftInvoiceFolders
         invoices={drafts}
         countNoun="drafts"
-        renderInvoice={(inv) => (
-          <InvoiceBanner
-            key={inv.id}
-            inv={inv}
-            open={openIds.includes(inv.id)}
-            onToggle={() => setOpenIds((ids) => (ids.includes(inv.id) ? ids.filter((id) => id !== inv.id) : [...ids, inv.id]))}
-            summary={<p className="mt-1 text-sm text-[#8b9aab]">{inv.owner_name}</p>}
-          >
-            <InvoiceBody events={inv.events} expenses={inv.expenses} noExpenses={inv.no_expenses} hourlyRate={inv.hourly_rate} includeHomeBase={inv.include_home_base !== false} firstMovement={inv.first_movement !== false} paidUntilOccurredAt={inv.paid_until_occurred_at} />
-          </InvoiceBanner>
+        renderUnit={(unit) => (
+          <CarLegCard
+            key={unit.key}
+            unit={unit}
+            open={open.isOpen(unit.key)}
+            onToggle={() => open.toggle(unit.key)}
+            summary={<p className="mt-1 text-sm text-[#8b9aab]">{seatStateLine(unit)}</p>}
+          />
         )}
       />
     </section>

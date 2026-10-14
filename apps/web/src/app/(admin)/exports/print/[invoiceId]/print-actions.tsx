@@ -1,20 +1,28 @@
 "use client";
 
-import { markInvoiceExported, markShiftCarExported } from "@/app/actions/invoices";
+import { markInvoiceExported, markInvoicesExported, markShiftCarExported } from "@/app/actions/invoices";
 import { printInvoicePdf } from "@/lib/save-invoice-pdf";
 import { useState } from "react";
 
 export function PrintActions({
   invoiceId,
+  invoiceIds,
   shiftId,
   carPosition,
   ready = true,
+  waitingNote,
+  blocks = [],
   fileTitle,
 }: {
   invoiceId?: string;
+  /** Joint car report: both seats are marked exported together. */
+  invoiceIds?: string[];
   shiftId?: string;
   carPosition?: string | null;
   ready?: boolean;
+  waitingNote?: string;
+  /** Why it cannot print yet. Shown here on screen only — never printed. */
+  blocks?: { message: string; needsAdmin: boolean }[];
   fileTitle?: string;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -24,16 +32,25 @@ export function PrintActions({
   return (
     <div className="print:hidden mb-6">
       <p className="mb-3 text-sm text-[#8b9aab]">
-        {shift && !ready
-          ? "This is a preview. Accept remaining legs, or retract someone from later legs if they dropped out, then print the shift invoice."
+        {!ready
+          ? (waitingNote ?? "This is a preview. Accept the reports on Invoices first.")
           : "Opens Print. Choose Save as PDF — the file name is the invoice title. That marks the report exported. Use Safari or Chrome, not the Cursor preview."}
       </p>
+      {blocks.length ? (
+        <ul className="mb-3 space-y-1 text-sm">
+          {blocks.map((b) => (
+            <li key={b.message} className={b.needsAdmin ? "text-[#c44b3c]" : "text-[#8b9aab]"}>
+              {b.message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {error ? <p className="mb-3 text-sm text-[#c44b3c]">{error}</p> : null}
       <div className="flex gap-3">
         <button
           type="button"
           className="rounded-lg bg-[#c44b3c] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
-          disabled={busy || (shift && !ready)}
+          disabled={busy || !ready}
           onClick={() => {
             void (async () => {
               setError(null);
@@ -42,7 +59,9 @@ export function PrintActions({
               try {
                 const result = shift
                   ? await markShiftCarExported(shiftId as string, carPosition as string)
-                  : await markInvoiceExported(invoiceId as string);
+                  : invoiceIds?.length
+                    ? await markInvoicesExported(invoiceIds)
+                    : await markInvoiceExported(invoiceId as string);
                 if (!result.ok) {
                   setError(result.error);
                   return;

@@ -4,7 +4,9 @@ import {
   TripRole,
   canMarkReady,
   canRetractReady,
+  groupCarLegs,
   hoursMatch,
+  shiftCarBlockNeedsAdmin,
   pairSeatState,
   reportHours,
   reportMiles,
@@ -155,7 +157,7 @@ describe("one car’s shift invoice", () => {
         { jobDate: "2026-10-13", leg: 2, driver: seat(accepted), passenger: passenger({ status: InvoiceStatus.InReview }) },
         { jobDate: "2026-10-13", leg: 1, driver: seat(accepted), passenger: passenger({ ...accepted, filesSeparately: true }) },
         { jobDate: "2026-10-13", leg: 4, driver: null, passenger: passenger(accepted) },
-      ]),
+      ]).map((b) => b.message),
     ).toEqual([
       "Leg 1: the passenger filed separately",
       "Leg 2: the passenger’s report is not accepted yet",
@@ -166,5 +168,43 @@ describe("one car’s shift invoice", () => {
 
   it("allows a car with only a driver on a leg", () => {
     expect(shiftCarInvoiceBlocks([{ jobDate: "2026-10-13", leg: 1, driver: seat(accepted), passenger: null }])).toEqual([]);
+  });
+
+  it("does not call unknown hours a mismatch, and flags what needs the admin", () => {
+    const blocks = shiftCarInvoiceBlocks([
+      { jobDate: "2026-10-13", leg: 1, driver: seat({ ...accepted, hours: null }), passenger: passenger(accepted) },
+      { jobDate: "2026-10-13", leg: 2, driver: seat(accepted), passenger: passenger({ ...accepted, hours: 7 }) },
+      { jobDate: "2026-10-13", leg: 3, driver: seat(accepted), passenger: passenger({ status: InvoiceStatus.InReview }) },
+    ]);
+    expect(blocks.map((b) => b.kind)).toEqual(["hours", "pending"]);
+    expect(blocks.map(shiftCarBlockNeedsAdmin)).toEqual([true, false]);
+  });
+});
+
+describe("one card per car per leg", () => {
+  const base = { origin: "staff", trip_id: "t1", car_position: "lead", files_separately: false };
+  const d = { ...base, id: "d", owner_role: TripRole.Driver, assignment_id: "a1" };
+  const p = { ...base, id: "p", owner_role: TripRole.Passenger, assignment_id: "a2" };
+
+  it("pairs the driver and passenger of one car, driver first", () => {
+    const [unit, ...rest] = groupCarLegs([p, d]);
+    expect(rest).toEqual([]);
+    expect(unit.joint).toBe(true);
+    expect(unit.invoices.map((i) => i.id)).toEqual(["d", "p"]);
+  });
+
+  it("keeps the other car, a separate filer and custom reports apart", () => {
+    const rear = { ...d, id: "r", car_position: "rear" };
+    const separate = { ...p, files_separately: true };
+    const custom = { ...d, id: "c", assignment_id: null };
+    const admin = { ...p, id: "x", origin: "admin" };
+    const units = groupCarLegs([d, rear, separate, custom, admin]);
+    expect(units.map((u) => u.invoices.map((i) => i.id))).toEqual([["d"], ["r"], ["p"], ["c"], ["x"]]);
+    expect(units.every((u) => !u.joint)).toBe(true);
+  });
+
+  it("never puts two drivers in one unit", () => {
+    const units = groupCarLegs([d, { ...d, id: "d2" }]);
+    expect(units.map((u) => u.invoices.map((i) => i.id))).toEqual([["d"], ["d2"]]);
   });
 });

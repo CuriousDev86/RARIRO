@@ -27,11 +27,18 @@ import {
   tripIsLastShiftLeg,
   carTransitLayout,
   CarPosition,
+  assignmentOccupiesSeat,
+  reportHours,
+  shiftCarInvoiceBlocks,
+  type CarLegSeats,
+  type PairSeat,
+  type ShiftCarBlock,
 } from "@rariro/domain";
 import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { notifyInvoiceOwner } from "@/lib/notify-invoice-owner";
+import { invoiceTiming } from "@/lib/invoice-duty";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type InvoiceListItem = {
@@ -63,9 +70,62 @@ export type InvoiceListItem = {
   expenses: { id?: string; details: string; location: string | null; occurred_at: string | null; amount: number }[];
   exported_at?: string | null;
   paid_until_occurred_at?: string | null;
+  ready_at?: string | null;
+  ready_hours?: number | null;
+  files_separately?: boolean;
+  /** Why each car’s shift invoice is blocked, keyed by car position. Dashboard only. */
+  shift_car_blocks?: Record<string, ShiftCarBlock[]>;
 };
 
 type InvoiceRow = Omit<InvoiceListItem, "events" | "expenses">;
+
+type ShiftSeatRow = {
+  id: string;
+  trip_id: string | null;
+  owner_id: string;
+  owner_role: string;
+  status: string;
+  origin: string;
+  assignment_id: string | null;
+  car_position: string | null;
+  files_separately: boolean | null;
+  ready_at: string | null;
+  ready_hours: number | null;
+  backlog_dismissed_at: string | null;
+};
+
+function seatFromRow(row: { owner_role: string; status: string; ready_at?: string | null; files_separately?: boolean | null }, hours: number | null): PairSeat {
+  return {
+    role: row.owner_role,
+    status: row.status as PairSeat["status"],
+    readyAt: row.ready_at ?? null,
+    filesSeparately: row.files_separately === true,
+    hours,
+  };
+}
+
+/** One car’s legs on a shift. Legs where the car carried nobody are left out. */
+function carLegSeats<R extends { trip_id?: string | null; owner_role: string }>(params: {
+  trips: { id: string; leg: number; job_date: string | null }[];
+  carPosition: string;
+  carOnTrip: (tripId: string) => boolean;
+  seatsOnTrip: (tripId: string) => R[];
+  toSeat: (row: R) => PairSeat;
+}): CarLegSeats[] {
+  return params.trips
+    .filter((t) => params.carOnTrip(t.id))
+    .map((t) => {
+      const rows = params.seatsOnTrip(t.id);
+      const driver = rows.find((r) => r.owner_role === TripRole.Driver);
+      const passenger = rows.find((r) => r.owner_role === TripRole.Passenger);
+      return {
+        jobDate: t.job_date,
+        leg: t.leg,
+        driver: driver ? params.toSeat(driver) : null,
+        passenger: passenger ? params.toSeat(passenger) : null,
+      };
+    });
+}
 
 async function attachBodies(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
   const ids = rows.map((r) => r.id);
@@ -142,8 +202,13 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
           data: [] as { id: string; trip_id: string; car_id: string; user_id: string; status: string }[],
         }),
     allTripIds.length
-      ? supabase.from("invoices").select("trip_id, owner_id, status").in("trip_id", allTripIds)
-      : Promise.resolve({ data: [] as { trip_id: string | null; owner_id: string; status: string }[] }),
+      ? supabase
+          .from("invoices")
+          .select(
+            "id, trip_id, owner_id, owner_role, status, origin, assignment_id, car_position, files_separately, ready_at, ready_hours, backlog_dismissed_at",
+          )
+          .in("trip_id", allTripIds)
+      : Promise.resolve({ data: [] as ShiftSeatRow[] }),
     allTripIds.length
       ? supabase.from("trip_cars").select("id, trip_id, position").in("trip_id", allTripIds)
       : Promise.resolve({ data: [] as { id: string; trip_id: string; position: string }[] }),
@@ -168,6 +233,35 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
     ownerId: i.owner_id,
     status: i.status,
   }));
+  const seatRows = ((shiftInvoices ?? []) as ShiftSeatRow[])
+    .filter((i) => i.origin === InvoiceOrigin.Staff && i.assignment_id && !i.backlog_dismissed_at)
+    .map((i) => {
+      const asg = i.assignment_id ? asgById[i.assignment_id] : undefined;
+      const car = asg ? carById[asg.carId] : undefined;
+      return { ...i, position: i.car_position ?? car?.position ?? null };
+    });
+  const blocksByShift = new Map<string, Record<string, ShiftCarBlock[]>>();
+  for (const shiftId of shiftIds) {
+    const trips = allTrips.filter((t) => t.shift_id === shiftId);
+    const byCar: Record<string, ShiftCarBlock[]> = {};
+    for (const position of [CarPosition.Lead, CarPosition.Rear]) {
+      const legs = carLegSeats({
+        trips,
+        carPosition: position,
+        carOnTrip: (tripId) =>
+          (cars ?? []).some(
+            (c) =>
+              c.trip_id === tripId &&
+              c.position === position &&
+              assignments.some((a) => a.carId === c.id && assignmentOccupiesSeat(a.status)),
+          ),
+        seatsOnTrip: (tripId) => seatRows.filter((r) => r.trip_id === tripId && r.position === position),
+        toSeat: (row) => seatFromRow(row, row.ready_hours == null ? null : Number(row.ready_hours)),
+      });
+      if (legs.length) byCar[position] = shiftCarInvoiceBlocks(legs);
+    }
+    blocksByShift.set(shiftId, byCar);
+  }
   const metaByTrip = Object.fromEntries(
     (own ?? []).map((t) => [
       t.id,
@@ -207,6 +301,7 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
       include_home_base: layout.includeHomeBase,
       first_movement: layout.firstMovement,
       shift_label: meta?.label ?? null,
+      shift_car_blocks: meta?.shift_id ? blocksByShift.get(meta.shift_id) : undefined,
       shift_invoice_ready: ownerId
         ? personShiftInvoiceReady({
             userId: ownerId,
@@ -308,7 +403,7 @@ async function hydrateInvoices(supabase: SupabaseClient, rows: InvoiceRow[]): Pr
 }
 
 const invoiceSelect =
-  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_id, trip_reference, route, job_date, trip_leg, car_position, title, return_reason, no_expenses, hourly_rate, exported_at";
+  "id, origin, status, owner_id, owner_name, owner_role, counterpart_name, counterpart_id, assignment_id, trip_id, trip_reference, route, job_date, trip_leg, car_position, title, return_reason, no_expenses, hourly_rate, exported_at, ready_at, ready_hours, files_separately";
 
 export async function listWorkingInvoices(): Promise<{ invoices: InvoiceListItem[]; error: string | null }> {
   try {
@@ -591,25 +686,45 @@ export async function getPaymentProfiles(ids: string[]): Promise<PaymentProfile[
 export async function getShiftCarInvoices(
   shiftId: string,
   carPosition: string,
-): Promise<{ invoices: InvoiceListItem[]; ready: boolean; error: string | null }> {
+): Promise<{ invoices: InvoiceListItem[]; ready: boolean; blocks: ShiftCarBlock[]; error: string | null }> {
+  const empty = { invoices: [], ready: false, blocks: [] };
   try {
-    if (carPosition !== "lead" && carPosition !== "rear") {
-      return { invoices: [], ready: false, error: "Shift invoice is for one car (lead or rear)." };
+    if (carPosition !== CarPosition.Lead && carPosition !== CarPosition.Rear) {
+      return { ...empty, error: "Shift invoice is for one car (lead or rear)." };
     }
     const { supabase } = await requireAdmin();
-    const { data: trips, error: tripError } = await supabase.from("trips").select("id").eq("shift_id", shiftId);
-    if (tripError) return { invoices: [], ready: false, error: tripError.message };
+    const { data: trips, error: tripError } = await supabase.from("trips").select("id, leg, job_date").eq("shift_id", shiftId);
+    if (tripError) return { ...empty, error: tripError.message };
     const tripIds = (trips ?? []).map((t) => t.id);
-    if (tripIds.length === 0) return { invoices: [], ready: false, error: "Shift not found." };
-    const { data, error } = await supabase
-      .from("invoices")
-      .select(invoiceSelect)
-      .in("trip_id", tripIds)
-      .is("backlog_dismissed_at", null);
-    if (error) return { invoices: [], ready: false, error: error.message };
-    const invoices = (await hydrateInvoices(supabase, data ?? [])).filter((i) => i.car_position === carPosition);
+    if (tripIds.length === 0) return { ...empty, error: "Shift not found." };
+    const [{ data, error }, { data: cars }] = await Promise.all([
+      supabase.from("invoices").select(invoiceSelect).in("trip_id", tripIds).is("backlog_dismissed_at", null),
+      supabase.from("trip_cars").select("trip_id, position, assignments(status)").in("trip_id", tripIds).eq("position", carPosition),
+    ]);
+    if (error) return { ...empty, error: error.message };
+    const onCar = (await hydrateInvoices(supabase, data ?? [])).filter(
+      (i) => i.car_position === carPosition && i.origin === InvoiceOrigin.Staff && i.assignment_id,
+    );
+    const blocks = shiftCarInvoiceBlocks(
+      carLegSeats({
+        trips: trips ?? [],
+        carPosition,
+        carOnTrip: (tripId) =>
+          (cars ?? []).some(
+            (c) =>
+              c.trip_id === tripId &&
+              ((c.assignments ?? []) as { status: string }[]).some((a) =>
+                assignmentOccupiesSeat(a.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus]),
+              ),
+          ),
+        seatsOnTrip: (tripId) => onCar.filter((i) => i.trip_id === tripId),
+        toSeat: (inv) => seatFromRow(inv, reportHours(invoiceTiming(inv))),
+      }),
+    );
+    const invoices = onCar.filter((i) => !i.files_separately);
     const owners = [...new Set(invoices.map((i) => i.owner_id).filter((id): id is string => Boolean(id)))];
     const ready =
+      blocks.length === 0 &&
       owners.length > 0 &&
       owners.every((id) => invoices.some((i) => i.owner_id === id && i.shift_invoice_ready === true));
     return {
@@ -617,11 +732,71 @@ export async function getShiftCarInvoices(
         compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
       ),
       ready,
+      blocks,
       error: null,
     };
   } catch (e) {
-    return { invoices: [], ready: false, error: e instanceof Error ? e.message : "Failed to load shift invoice." };
+    return { ...empty, error: e instanceof Error ? e.message : "Failed to load shift invoice." };
   }
+}
+
+/** The driver and passenger of one car on one leg, filed together. */
+export async function getCarLegInvoices(
+  tripId: string,
+  carPosition: string,
+): Promise<{ invoices: InvoiceListItem[]; ready: boolean; error: string | null }> {
+  try {
+    if (carPosition !== CarPosition.Lead && carPosition !== CarPosition.Rear) {
+      return { invoices: [], ready: false, error: "A car is lead or rear." };
+    }
+    const { supabase } = await requireAdmin();
+    const { data, error } = await supabase
+      .from("invoices")
+      .select(invoiceSelect)
+      .eq("trip_id", tripId)
+      .eq("origin", InvoiceOrigin.Staff)
+      .eq("files_separately", false)
+      .not("assignment_id", "is", null)
+      .is("backlog_dismissed_at", null);
+    if (error) return { invoices: [], ready: false, error: error.message };
+    const invoices = (await hydrateInvoices(supabase, data ?? []))
+      .filter((i) => i.car_position === carPosition)
+      .sort((a, b) => (a.owner_role === TripRole.Driver ? -1 : b.owner_role === TripRole.Driver ? 1 : 0));
+    const ready =
+      invoices.length > 0 &&
+      invoices.every((i) => i.status === InvoiceStatus.Accepted || i.status === InvoiceStatus.Exported);
+    return { invoices, ready, error: null };
+  } catch (e) {
+    return { invoices: [], ready: false, error: e instanceof Error ? e.message : "Failed to load this car’s reports." };
+  }
+}
+
+export async function markInvoicesExported(invoiceIds: string[]): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const id of [...new Set(invoiceIds)]) {
+    const result = await markInvoiceExported(id);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
+}
+
+export async function acceptInvoices(invoiceIds: string[]): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const id of [...new Set(invoiceIds)]) {
+    const result = await acceptInvoice(id);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
+}
+
+/** Returning a pair sends both seats back; each has to press Ready again. */
+export async function returnInvoices(
+  invoiceIds: string[],
+  reason: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const id of [...new Set(invoiceIds)]) {
+    const result = await returnInvoice(id, reason);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
 }
 
 export async function deleteAdminInvoice(invoiceId: string): Promise<{ ok: true } | { ok: false; error: string }> {

@@ -16,6 +16,7 @@ const tones: Record<string, string> = {
   custom: "bg-[#1c2838] text-[#8eb4e0]",
   admin_invoice: "bg-[#2a2418] text-[#e0c070]",
   waiting_shift: "bg-[#2a2418] text-[#e0c070]",
+  files_separately: "bg-[#3a1c18] text-[#f0a090]",
 };
 
 const labels: Record<string, string> = {
@@ -35,6 +36,7 @@ const labels: Record<string, string> = {
   custom: "Custom",
   admin_invoice: "Admin",
   waiting_shift: "Waiting for remaining legs",
+  files_separately: "Filed separately",
 };
 
 export function StatusPill({ status, kind = "assignment" }: { status: string; kind?: "assignment" | "invoice" }) {

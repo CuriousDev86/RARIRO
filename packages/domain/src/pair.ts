@@ -148,12 +148,20 @@ function seatCleared(seat: Pick<PairSeat, "status">): boolean {
   return seat.status === InvoiceStatus.Accepted || seat.status === InvoiceStatus.Exported;
 }
 
+/** "separate" and "hours" need the admin; "pending" and "no_driver" clear as reports arrive. */
+export type ShiftCarBlock = { kind: "no_driver" | "separate" | "pending" | "hours"; message: string };
+
+export function shiftCarBlockNeedsAdmin(block: ShiftCarBlock): boolean {
+  return block.kind === "separate" || block.kind === "hours";
+}
+
 /**
  * Why one car’s shift invoice cannot be printed yet. Empty means it can.
  * Shown on the admin dashboard only — never on the invoice.
+ * Unknown hours (a report sent before Ready stored them) are not treated as a mismatch.
  */
-export function shiftCarInvoiceBlocks(legs: CarLegSeats[]): string[] {
-  const reasons: string[] = [];
+export function shiftCarInvoiceBlocks(legs: CarLegSeats[]): ShiftCarBlock[] {
+  const blocks: ShiftCarBlock[] = [];
   const ordered = [...legs].sort((a, b) =>
     compareShiftLegOrder({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg }),
   );
@@ -161,22 +169,85 @@ export function shiftCarInvoiceBlocks(legs: CarLegSeats[]): string[] {
     const name = `Leg ${leg.leg ?? "—"}`;
     const seats = [leg.driver, leg.passenger].filter((s): s is PairSeat => s != null);
     if (!leg.driver) {
-      reasons.push(`${name}: no driver report`);
+      blocks.push({ kind: "no_driver", message: `${name}: no driver report` });
       continue;
     }
     const separate = seats.find((s) => s.filesSeparately);
     if (separate) {
-      reasons.push(`${name}: the ${roleName(separate.role)} filed separately`);
+      blocks.push({ kind: "separate", message: `${name}: the ${roleName(separate.role)} filed separately` });
       continue;
     }
     const pending = seats.find((s) => !seatCleared(s));
     if (pending) {
-      reasons.push(`${name}: the ${roleName(pending.role)}’s report is not accepted yet`);
+      blocks.push({ kind: "pending", message: `${name}: the ${roleName(pending.role)}’s report is not accepted yet` });
       continue;
     }
-    if (leg.passenger && !hoursMatch(leg.driver.hours, leg.passenger.hours)) {
-      reasons.push(`${name}: driver and passenger hours don’t match`);
+    if (
+      leg.passenger &&
+      leg.driver.hours != null &&
+      leg.passenger.hours != null &&
+      !hoursMatch(leg.driver.hours, leg.passenger.hours)
+    ) {
+      blocks.push({ kind: "hours", message: `${name}: driver and passenger hours don’t match` });
     }
   }
-  return reasons;
+  return blocks;
+}
+
+type CarLegMember = {
+  id: string;
+  origin?: string | null;
+  owner_role: string;
+  trip_id?: string | null;
+  assignment_id?: string | null;
+  car_position?: string | null;
+  files_separately?: boolean | null;
+};
+
+/** The driver and passenger of one car on one leg, shown and handled as one. */
+export type CarLegUnit<T> = {
+  key: string;
+  tripId: string | null;
+  carPosition: string | null;
+  driver: T | null;
+  passenger: T | null;
+  invoices: T[];
+  /** Both seats are here and filed together: one joint card and one joint PDF. */
+  joint: boolean;
+};
+
+/**
+ * Separately filed, custom and admin reports stay on their own. Order follows
+ * the first report of each unit, driver first inside a unit.
+ */
+export function groupCarLegs<T extends CarLegMember>(invoices: T[]): CarLegUnit<T>[] {
+  const units: CarLegUnit<T>[] = [];
+  const byKey = new Map<string, CarLegUnit<T>>();
+  for (const inv of invoices) {
+    const pairable =
+      inv.origin !== "admin" && inv.assignment_id && inv.trip_id && inv.car_position && !inv.files_separately;
+    const key = pairable ? `${inv.trip_id}:${inv.car_position}` : `solo:${inv.id}`;
+    let unit = byKey.get(key);
+    const seat = inv.owner_role === TripRole.Driver ? "driver" : "passenger";
+    if (unit && unit[seat]) unit = undefined;
+    if (!unit) {
+      unit = {
+        key: byKey.has(key) ? `solo:${inv.id}` : key,
+        tripId: inv.trip_id ?? null,
+        carPosition: inv.car_position ?? null,
+        driver: null,
+        passenger: null,
+        invoices: [],
+        joint: false,
+      };
+      if (!byKey.has(key)) byKey.set(key, unit);
+      units.push(unit);
+    }
+    unit[seat] = inv;
+  }
+  for (const unit of units) {
+    unit.invoices = [unit.driver, unit.passenger].filter((i): i is T => i != null);
+    unit.joint = unit.driver != null && unit.passenger != null && !unit.key.startsWith("solo:");
+  }
+  return units;
 }
