@@ -110,6 +110,10 @@ create table public.invoices (
   no_expenses boolean not null default false,
   hourly_rate numeric,
   last_submitted_snapshot jsonb,
+  ready_at timestamptz,
+  ready_hours numeric,
+  ready_snapshot jsonb,
+  files_separately boolean not null default false,
   return_reason text,
   export_kind public.export_kind,
   exported_at timestamptz,
@@ -557,7 +561,17 @@ as $$
 declare
   rate numeric;
 begin
+  if TG_OP = 'UPDATE' and NEW.status = 'returned' and OLD.status is distinct from 'returned' then
+    NEW.ready_at := null;
+    NEW.ready_hours := null;
+    NEW.ready_snapshot := null;
+  end if;
   if current_setting('rariro.ensure_draft', true) = '1' then
+    select hourly_rate into rate from public.profiles where id = NEW.owner_id;
+    NEW.hourly_rate := rate;
+    return NEW;
+  end if;
+  if current_setting('rariro.pair_send', true) = '1' then
     select hourly_rate into rate from public.profiles where id = NEW.owner_id;
     NEW.hourly_rate := rate;
     return NEW;
@@ -594,6 +608,9 @@ begin
     if NEW.status is distinct from 'draft' then
       raise exception 'invalid invoice insert';
     end if;
+    if NEW.ready_at is not null or NEW.files_separately then
+      raise exception 'invalid invoice insert';
+    end if;
     return NEW;
   end if;
   if OLD.owner_id is distinct from NEW.owner_id
@@ -602,6 +619,15 @@ begin
     or OLD.trip_id is distinct from NEW.trip_id
     or OLD.created_by is distinct from NEW.created_by then
     raise exception 'cannot change invoice ownership';
+  end if;
+  if OLD.ready_at is distinct from NEW.ready_at
+    or OLD.ready_hours is distinct from NEW.ready_hours
+    or OLD.ready_snapshot is distinct from NEW.ready_snapshot
+    or OLD.files_separately is distinct from NEW.files_separately then
+    raise exception 'use Ready, Retract or File separately';
+  end if;
+  if OLD.ready_at is not null then
+    raise exception 'you are ready — retract before editing';
   end if;
   if OLD.status in ('draft', 'returned') and NEW.status = OLD.status then
     return NEW;
@@ -618,8 +644,8 @@ create trigger invoices_field_write_guard
   before insert or update on public.invoices
   for each row execute function public.invoices_field_write_guard();
 
-create policy events_via_invoice on public.invoice_events
-  for all using (
+create policy events_select_via_invoice on public.invoice_events
+  for select using (
     exists (
       select 1 from public.invoices i
       where i.id = invoice_id
@@ -629,6 +655,20 @@ create policy events_via_invoice on public.invoice_events
           or (i.owner_id = (select auth.uid()) and i.status in ('in_review', 'accepted', 'exported'))
         )
     )
+  );
+create policy events_write_via_invoice on public.invoice_events
+  for all using (
+    exists (
+      select 1 from public.invoices i
+      where i.id = invoice_id
+        and (
+          public.is_admin()
+          or (
+            i.owner_id = (select auth.uid()) and i.origin = 'staff'
+            and i.status in ('draft', 'returned') and i.ready_at is null
+          )
+        )
+    )
   )
   with check (
     exists (
@@ -636,13 +676,16 @@ create policy events_via_invoice on public.invoice_events
       where i.id = invoice_id
         and (
           public.is_admin()
-          or (i.owner_id = (select auth.uid()) and i.origin = 'staff' and i.status in ('draft', 'returned'))
+          or (
+            i.owner_id = (select auth.uid()) and i.origin = 'staff'
+            and i.status in ('draft', 'returned') and i.ready_at is null
+          )
         )
     )
   );
 
-create policy expenses_via_invoice on public.expenses
-  for all using (
+create policy expenses_select_via_invoice on public.expenses
+  for select using (
     exists (
       select 1 from public.invoices i
       where i.id = invoice_id
@@ -652,6 +695,20 @@ create policy expenses_via_invoice on public.expenses
           or (i.owner_id = (select auth.uid()) and i.status in ('in_review', 'accepted', 'exported'))
         )
     )
+  );
+create policy expenses_write_via_invoice on public.expenses
+  for all using (
+    exists (
+      select 1 from public.invoices i
+      where i.id = invoice_id
+        and (
+          public.is_admin()
+          or (
+            i.owner_id = (select auth.uid()) and i.origin = 'staff'
+            and i.status in ('draft', 'returned') and i.ready_at is null
+          )
+        )
+    )
   )
   with check (
     exists (
@@ -659,7 +716,10 @@ create policy expenses_via_invoice on public.expenses
       where i.id = invoice_id
         and (
           public.is_admin()
-          or (i.owner_id = (select auth.uid()) and i.origin = 'staff' and i.status in ('draft', 'returned'))
+          or (
+            i.owner_id = (select auth.uid()) and i.origin = 'staff'
+            and i.status in ('draft', 'returned') and i.ready_at is null
+          )
         )
     )
   );
@@ -823,6 +883,9 @@ begin
   if dst.status not in ('draft', 'returned') then
     raise exception 'the driver has already sent their report';
   end if;
+  if dst.ready_at is not null then
+    raise exception 'the driver has already marked their report ready';
+  end if;
 
   v_layout := public.car_transit_layout(drv_asg.trip_id, drv_asg.car_id, drv_asg.user_id);
   v_labels := public.transit_labels_for_layout(
@@ -900,6 +963,7 @@ declare
   src_asg public.assignments%rowtype;
   drv_asg public.assignments%rowtype;
   dst_status text;
+  dst_ready timestamptz;
 begin
   select * into src from public.invoices where id = p_from_invoice;
   if not found or src.owner_id is distinct from auth.uid() then
@@ -922,21 +986,243 @@ begin
   if drv_asg.id is null then
     return jsonb_build_object('copyable', false);
   end if;
-  select i.status into dst_status
+  select i.status, i.ready_at into dst_status, dst_ready
   from public.invoices i
   where i.assignment_id = drv_asg.id
     and i.owner_id = drv_asg.user_id
   order by case i.status when 'returned' then 0 when 'draft' then 1 else 2 end, i.updated_at desc
   limit 1;
-  if dst_status is null or dst_status in ('draft', 'returned') then
+  if dst_status is null or (dst_status in ('draft', 'returned') and dst_ready is null) then
     return jsonb_build_object('copyable', true, 'driver_status', dst_status);
   end if;
-  return jsonb_build_object('copyable', false, 'driver_status', dst_status);
+  return jsonb_build_object('copyable', false, 'driver_status', dst_status, 'driver_ready', dst_ready is not null);
 end;
 $$;
 
 revoke all on function public.driver_journey_copy_state(uuid) from public, anon;
 grant execute on function public.driver_journey_copy_state(uuid) to authenticated;
+
+-- Driver and passenger in one car send together: Ready, Retract, File separately.
+create or replace function public.invoice_pair_partner(p_invoice uuid)
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+set row_security = off
+as $$
+  select p.id
+  from public.invoices i
+  join public.assignments ma on ma.id = i.assignment_id
+  join public.assignments pa
+    on pa.trip_id = ma.trip_id
+   and pa.car_id = ma.car_id
+   and pa.id <> ma.id
+   and pa.status in ('pending_accept', 'accepted', 'live', 'completed', 'forfeited')
+  join public.invoices p
+    on p.assignment_id = pa.id
+   and p.owner_id = pa.user_id
+   and p.origin = 'staff'
+   and p.backlog_dismissed_at is null
+  where i.id = p_invoice
+  order by case p.status when 'returned' then 0 when 'draft' then 1 else 2 end, p.updated_at desc
+  limit 1;
+$$;
+
+create or replace function public.invoice_pair_lock(p_invoice uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+set row_security = off
+as $$
+declare
+  v_partner uuid;
+  me public.invoices%rowtype;
+begin
+  select * into me from public.invoices where id = p_invoice;
+  if not found or me.owner_id is distinct from auth.uid() or me.origin is distinct from 'staff' then
+    raise exception 'not allowed';
+  end if;
+  v_partner := public.invoice_pair_partner(p_invoice);
+  perform 1 from public.invoices
+  where id in (p_invoice, v_partner)
+  order by id
+  for update;
+  perform set_config('rariro.pair_send', '1', true);
+  return v_partner;
+end;
+$$;
+
+create or replace function public.invoice_pair_send(p_invoice uuid)
+returns void
+language sql
+security definer
+set search_path = public
+set row_security = off
+as $$
+  update public.invoices
+  set status = 'in_review',
+      ready_at = coalesce(ready_at, now()),
+      last_submitted_snapshot = coalesce(ready_snapshot, last_submitted_snapshot)
+  where id = p_invoice
+    and status in ('draft', 'returned');
+$$;
+
+create or replace function public.mark_invoice_ready(p_invoice uuid, p_hours numeric, p_snapshot jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+set row_security = off
+as $$
+declare
+  v_partner uuid;
+  me public.invoices%rowtype;
+  them public.invoices%rowtype;
+  paired boolean;
+  them_ready boolean;
+  them_sent boolean;
+begin
+  v_partner := public.invoice_pair_lock(p_invoice);
+  select * into me from public.invoices where id = p_invoice;
+  if me.status not in ('draft', 'returned') then
+    raise exception 'this report has already been sent';
+  end if;
+  if me.ready_at is not null then
+    raise exception 'you are already ready — retract to make changes';
+  end if;
+  update public.invoices
+  set ready_at = now(), ready_hours = round(p_hours, 2), ready_snapshot = p_snapshot
+  where id = p_invoice;
+
+  if v_partner is not null then
+    select * into them from public.invoices where id = v_partner;
+  end if;
+  paired := them.id is not null and not me.files_separately and not them.files_separately;
+  if not paired then
+    perform public.invoice_pair_send(p_invoice);
+    return jsonb_build_object('state', 'sent');
+  end if;
+
+  them_ready := them.status in ('draft', 'returned') and them.ready_at is not null;
+  them_sent := them.status in ('in_review', 'accepted', 'exported');
+  if not them_ready and not them_sent then
+    return jsonb_build_object('state', 'waiting');
+  end if;
+  if them.ready_hours is not null and round(p_hours, 2) is distinct from round(them.ready_hours, 2) then
+    raise exception 'your hours (%) don’t match the %’s report (%) — fix your times, or file separately',
+      round(p_hours, 2), them.owner_role, round(them.ready_hours, 2);
+  end if;
+  perform public.invoice_pair_send(p_invoice);
+  if them_ready then
+    perform public.invoice_pair_send(v_partner);
+  end if;
+  return jsonb_build_object('state', 'sent');
+end;
+$$;
+
+create or replace function public.retract_invoice_ready(p_invoice uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+set row_security = off
+as $$
+declare
+  me public.invoices%rowtype;
+begin
+  perform public.invoice_pair_lock(p_invoice);
+  select * into me from public.invoices where id = p_invoice;
+  if me.status not in ('draft', 'returned') or me.ready_at is null then
+    raise exception 'there is nothing to retract';
+  end if;
+  update public.invoices
+  set ready_at = null, ready_hours = null, ready_snapshot = null
+  where id = p_invoice;
+  return jsonb_build_object('state', 'draft');
+end;
+$$;
+
+-- Turning this on releases a partner who was waiting: they send alone.
+create or replace function public.set_invoice_files_separately(p_invoice uuid, p_separately boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+set row_security = off
+as $$
+declare
+  v_partner uuid;
+  me public.invoices%rowtype;
+  them public.invoices%rowtype;
+begin
+  v_partner := public.invoice_pair_lock(p_invoice);
+  select * into me from public.invoices where id = p_invoice;
+  if me.status not in ('draft', 'returned') then
+    raise exception 'this report has already been sent';
+  end if;
+  if me.ready_at is not null then
+    raise exception 'you are ready — retract before changing this';
+  end if;
+  update public.invoices set files_separately = p_separately where id = p_invoice;
+  if p_separately and v_partner is not null then
+    select * into them from public.invoices where id = v_partner;
+    if them.status in ('draft', 'returned') and them.ready_at is not null and not them.files_separately then
+      perform public.invoice_pair_send(v_partner);
+    end if;
+  end if;
+  return jsonb_build_object('files_separately', p_separately);
+end;
+$$;
+
+-- What the phone needs to show the pair (the seat cannot SELECT the partner’s report).
+create or replace function public.invoice_pair_state(p_invoice uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+set row_security = off
+as $$
+declare
+  me public.invoices%rowtype;
+  them public.invoices%rowtype;
+  v_partner uuid;
+begin
+  select * into me from public.invoices where id = p_invoice;
+  if not found or me.owner_id is distinct from auth.uid() then
+    raise exception 'not allowed';
+  end if;
+  v_partner := public.invoice_pair_partner(p_invoice);
+  if v_partner is null then
+    return jsonb_build_object('partner', null);
+  end if;
+  select * into them from public.invoices where id = v_partner;
+  return jsonb_build_object(
+    'partner', jsonb_build_object(
+      'role', them.owner_role,
+      'name', them.owner_name,
+      'status', them.status,
+      'ready_at', them.ready_at,
+      'files_separately', them.files_separately,
+      'hours', them.ready_hours
+    )
+  );
+end;
+$$;
+
+revoke all on function public.invoice_pair_partner(uuid) from public, anon, authenticated;
+revoke all on function public.invoice_pair_lock(uuid) from public, anon, authenticated;
+revoke all on function public.invoice_pair_send(uuid) from public, anon, authenticated;
+revoke all on function public.mark_invoice_ready(uuid, numeric, jsonb) from public, anon;
+grant execute on function public.mark_invoice_ready(uuid, numeric, jsonb) to authenticated;
+revoke all on function public.retract_invoice_ready(uuid) from public, anon;
+grant execute on function public.retract_invoice_ready(uuid) to authenticated;
+revoke all on function public.set_invoice_files_separately(uuid, boolean) from public, anon;
+grant execute on function public.set_invoice_files_separately(uuid, boolean) to authenticated;
+revoke all on function public.invoice_pair_state(uuid) from public, anon;
+grant execute on function public.invoice_pair_state(uuid) to authenticated;
 
 create policy notices_select_own_or_admin on public.notices
   for select using (user_id = (select auth.uid()) or public.is_admin());
