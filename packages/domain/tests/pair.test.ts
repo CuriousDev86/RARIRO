@@ -3,6 +3,7 @@ import {
   InvoiceStatus,
   TripRole,
   canMarkReady,
+  crewHasShiftInvoice,
   groupCarLegs,
   hoursMatch,
   shiftCarBlockNeedsAdmin,
@@ -11,6 +12,8 @@ import {
   reportMiles,
   seatIsReady,
   shiftCarInvoiceBlocks,
+  shiftCrewKey,
+  shiftCrews,
   type PairSeat,
 } from "../src";
 
@@ -206,5 +209,84 @@ describe("one card per car per leg", () => {
   it("never puts two drivers in one unit", () => {
     const units = groupCarLegs([d, { ...d, id: "d2" }]);
     expect(units.map((u) => u.invoices.map((i) => i.id))).toEqual([["d"], ["d2"]]);
+  });
+});
+
+describe("shift invoice per crew", () => {
+  const trips = [
+    { id: "t1", leg: 1, jobDate: "2026-10-13" },
+    { id: "t2", leg: 2, jobDate: "2026-10-14" },
+  ];
+  const cars = [
+    { id: "c1L", tripId: "t1", position: "lead" },
+    { id: "c1R", tripId: "t1", position: "rear" },
+    { id: "c2L", tripId: "t2", position: "lead" },
+    { id: "c2R", tripId: "t2", position: "rear" },
+  ];
+  const sit = (tripId: string, carId: string, userId: string, role: string, status = "completed") => ({
+    tripId,
+    carId,
+    userId,
+    role,
+    status,
+  });
+
+  it("gives a car whose crew changes one crew per pair, each with one leg", () => {
+    const crews = shiftCrews({
+      trips,
+      cars,
+      assignments: [
+        sit("t1", "c1L", "conrad", TripRole.Driver),
+        sit("t1", "c1L", "godwin", TripRole.Passenger),
+        sit("t2", "c2L", "andy", TripRole.Driver),
+        sit("t2", "c2L", "raymond", TripRole.Passenger),
+      ],
+    });
+    expect(crews.map((c) => c.memberIds)).toEqual([
+      ["conrad", "godwin"],
+      ["andy", "raymond"],
+    ]);
+    expect(crews.every((c) => !crewHasShiftInvoice(c))).toBe(true);
+  });
+
+  it("keeps the starting car’s name when the pair moves from lead to rear", () => {
+    const crews = shiftCrews({
+      trips,
+      cars,
+      assignments: [
+        sit("t1", "c1L", "conrad", TripRole.Driver),
+        sit("t1", "c1L", "godwin", TripRole.Passenger),
+        sit("t1", "c1R", "andy", TripRole.Driver),
+        sit("t1", "c1R", "raymond", TripRole.Passenger),
+        sit("t2", "c2R", "conrad", TripRole.Driver),
+        sit("t2", "c2R", "godwin", TripRole.Passenger),
+        sit("t2", "c2L", "andy", TripRole.Driver),
+        sit("t2", "c2L", "raymond", TripRole.Passenger),
+      ],
+    });
+    const pair = crews.find((c) => c.key === shiftCrewKey(["godwin", "conrad"]))!;
+    expect(pair.firstPosition).toBe("lead");
+    expect(pair.legs.map((l) => l.position)).toEqual(["lead", "rear"]);
+    expect(crewHasShiftInvoice(pair)).toBe(true);
+    const other = crews.find((c) => c.key === shiftCrewKey(["andy", "raymond"]))!;
+    expect(other.firstPosition).toBe("rear");
+    expect(other.legs.map((l) => l.position)).toEqual(["rear", "lead"]);
+  });
+
+  it("ignores retracted seats and waits for a missing passenger report", () => {
+    const crews = shiftCrews({
+      trips: [trips[0]],
+      cars,
+      assignments: [
+        sit("t1", "c1L", "conrad", TripRole.Driver),
+        sit("t1", "c1L", "godwin", TripRole.Passenger),
+        sit("t1", "c1L", "gone", TripRole.Passenger, "released"),
+      ],
+    });
+    expect(crews[0].memberIds).toEqual(["conrad", "godwin"]);
+    const blocks = shiftCarInvoiceBlocks([
+      { jobDate: null, leg: 1, driver: seat({ status: InvoiceStatus.Accepted }), passenger: null, passengerExpected: true },
+    ]);
+    expect(blocks.map((b) => b.message)).toEqual(["Leg 1: no passenger report yet"]);
   });
 });

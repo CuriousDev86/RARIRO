@@ -27,10 +27,12 @@ import {
   tripIsLastShiftLeg,
   carTransitLayout,
   CarPosition,
-  assignmentOccupiesSeat,
+  crewHasShiftInvoice,
   reportHours,
   shiftCarInvoiceBlocks,
+  shiftCrews,
   type CarLegSeats,
+  type ShiftCrew,
   type PairSeat,
   type ShiftCarBlock,
 } from "@rariro/domain";
@@ -73,8 +75,16 @@ export type InvoiceListItem = {
   ready_at?: string | null;
   ready_hours?: number | null;
   files_separately?: boolean;
-  /** Why each car’s shift invoice is blocked, keyed by car position. Dashboard only. */
-  shift_car_blocks?: Record<string, ShiftCarBlock[]>;
+  /** Crews on this shift that get a shift invoice, with why each is blocked. Dashboard only. */
+  shift_crews?: ShiftCrewSummary[];
+};
+
+export type ShiftCrewSummary = {
+  key: string;
+  firstPosition: string;
+  /** Driver first, from the crew’s first leg. */
+  names: string[];
+  blocks: ShiftCarBlock[];
 };
 
 type InvoiceRow = Omit<InvoiceListItem, "events" | "expenses">;
@@ -104,27 +114,48 @@ function seatFromRow(row: { owner_role: string; status: string; ready_at?: strin
   };
 }
 
-/** One car’s legs on a shift. Legs where the car carried nobody are left out. */
-function carLegSeats<R extends { trip_id?: string | null; owner_role: string }>(params: {
-  trips: { id: string; leg: number; job_date: string | null }[];
-  carPosition: string;
-  carOnTrip: (tripId: string) => boolean;
-  seatsOnTrip: (tripId: string) => R[];
-  toSeat: (row: R) => PairSeat;
-}): CarLegSeats[] {
-  return params.trips
-    .filter((t) => params.carOnTrip(t.id))
-    .map((t) => {
-      const rows = params.seatsOnTrip(t.id);
-      const driver = rows.find((r) => r.owner_role === TripRole.Driver);
-      const passenger = rows.find((r) => r.owner_role === TripRole.Passenger);
-      return {
-        jobDate: t.job_date,
-        leg: t.leg,
-        driver: driver ? params.toSeat(driver) : null,
-        passenger: passenger ? params.toSeat(passenger) : null,
-      };
-    });
+/** The crew’s reports leg by leg, in whichever car they sat on that leg. */
+function crewLegSeats<R extends { owner_role: string }>(
+  crew: ShiftCrew,
+  reportsInCar: (carId: string) => R[],
+  toSeat: (row: R) => PairSeat,
+): CarLegSeats[] {
+  return crew.legs.map((leg) => {
+    const rows = reportsInCar(leg.carId);
+    const driver = rows.find((r) => r.owner_role === TripRole.Driver);
+    const passenger = rows.find((r) => r.owner_role === TripRole.Passenger);
+    return {
+      jobDate: leg.jobDate,
+      leg: leg.leg,
+      driver: driver ? toSeat(driver) : null,
+      passenger: passenger ? toSeat(passenger) : null,
+      passengerExpected: leg.passengerId != null,
+    };
+  });
+}
+
+type ShiftShape = {
+  trips: { id: string; shift_id: string; leg: number; job_date: string | null }[];
+  cars: { id: string; trip_id: string; position: string }[];
+  assignments: { id: string; trip_id: string; car_id: string; user_id: string; trip_role: string; status: string }[];
+};
+
+function crewsOfShift(shiftId: string, shape: ShiftShape): ShiftCrew[] {
+  const trips = shape.trips.filter((t) => t.shift_id === shiftId);
+  const tripIds = new Set(trips.map((t) => t.id));
+  return shiftCrews({
+    trips: trips.map((t) => ({ id: t.id, leg: t.leg, jobDate: t.job_date })),
+    cars: shape.cars.filter((c) => tripIds.has(c.trip_id)).map((c) => ({ id: c.id, tripId: c.trip_id, position: c.position })),
+    assignments: shape.assignments
+      .filter((a) => tripIds.has(a.trip_id))
+      .map((a) => ({ tripId: a.trip_id, carId: a.car_id, userId: a.user_id, role: a.trip_role, status: a.status })),
+  });
+}
+
+function crewNames(crew: ShiftCrew, nameById: Record<string, string>): string[] {
+  const first = crew.legs[0];
+  const order = [first?.driverId, first?.passengerId, ...crew.memberIds].filter((id): id is string => Boolean(id));
+  return [...new Set(order)].map((id) => nameById[id] ?? "—");
 }
 
 async function attachBodies(supabase: SupabaseClient, rows: InvoiceRow[]): Promise<InvoiceListItem[]> {
@@ -197,10 +228,8 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
   const allTripIds = [...new Set(allTrips.map((t) => t.id))];
   const [{ data: asgs }, { data: shiftInvoices }, { data: cars }] = await Promise.all([
     allTripIds.length
-      ? supabase.from("assignments").select("id, trip_id, car_id, user_id, status").in("trip_id", allTripIds)
-      : Promise.resolve({
-          data: [] as { id: string; trip_id: string; car_id: string; user_id: string; status: string }[],
-        }),
+      ? supabase.from("assignments").select("id, trip_id, car_id, user_id, trip_role, status").in("trip_id", allTripIds)
+      : Promise.resolve({ data: [] as ShiftShape["assignments"] }),
     allTripIds.length
       ? supabase
           .from("invoices")
@@ -233,34 +262,33 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
     ownerId: i.owner_id,
     status: i.status,
   }));
-  const seatRows = ((shiftInvoices ?? []) as ShiftSeatRow[])
-    .filter((i) => i.origin === InvoiceOrigin.Staff && i.assignment_id && !i.backlog_dismissed_at)
-    .map((i) => {
-      const asg = i.assignment_id ? asgById[i.assignment_id] : undefined;
-      const car = asg ? carById[asg.carId] : undefined;
-      return { ...i, position: i.car_position ?? car?.position ?? null };
-    });
-  const blocksByShift = new Map<string, Record<string, ShiftCarBlock[]>>();
-  for (const shiftId of shiftIds) {
-    const trips = allTrips.filter((t) => t.shift_id === shiftId);
-    const byCar: Record<string, ShiftCarBlock[]> = {};
-    for (const position of [CarPosition.Lead, CarPosition.Rear]) {
-      const legs = carLegSeats({
-        trips,
-        carPosition: position,
-        carOnTrip: (tripId) =>
-          (cars ?? []).some(
-            (c) =>
-              c.trip_id === tripId &&
-              c.position === position &&
-              assignments.some((a) => a.carId === c.id && assignmentOccupiesSeat(a.status)),
+  const seatRows = ((shiftInvoices ?? []) as ShiftSeatRow[]).filter(
+    (i) => i.origin === InvoiceOrigin.Staff && i.assignment_id && !i.backlog_dismissed_at,
+  );
+  const shape: ShiftShape = { trips: allTrips, cars: cars ?? [], assignments: asgs ?? [] };
+  const crewsByShift = new Map(shiftIds.map((id) => [id, crewsOfShift(id, shape).filter(crewHasShiftInvoice)]));
+  const memberIds = [...new Set([...crewsByShift.values()].flat().flatMap((c) => c.memberIds))];
+  const { data: members } = memberIds.length
+    ? await supabase.from("profiles").select("id, full_name").in("id", memberIds)
+    : { data: [] as { id: string; full_name: string }[] };
+  const nameById = Object.fromEntries((members ?? []).map((p) => [p.id, p.full_name]));
+  const crewSummaryByShift = new Map<string, ShiftCrewSummary[]>();
+  for (const [shiftId, crews] of crewsByShift) {
+    crewSummaryByShift.set(
+      shiftId,
+      crews.map((crew) => ({
+        key: crew.key,
+        firstPosition: crew.firstPosition,
+        names: crewNames(crew, nameById),
+        blocks: shiftCarInvoiceBlocks(
+          crewLegSeats(
+            crew,
+            (carId) => seatRows.filter((r) => r.assignment_id && asgById[r.assignment_id]?.carId === carId),
+            (row) => seatFromRow(row, row.ready_hours == null ? null : Number(row.ready_hours)),
           ),
-        seatsOnTrip: (tripId) => seatRows.filter((r) => r.trip_id === tripId && r.position === position),
-        toSeat: (row) => seatFromRow(row, row.ready_hours == null ? null : Number(row.ready_hours)),
-      });
-      if (legs.length) byCar[position] = shiftCarInvoiceBlocks(legs);
-    }
-    blocksByShift.set(shiftId, byCar);
+        ),
+      })),
+    );
   }
   const metaByTrip = Object.fromEntries(
     (own ?? []).map((t) => [
@@ -301,7 +329,7 @@ async function attachShiftIds(supabase: SupabaseClient, invoices: InvoiceListIte
       include_home_base: layout.includeHomeBase,
       first_movement: layout.firstMovement,
       shift_label: meta?.label ?? null,
-      shift_car_blocks: meta?.shift_id ? blocksByShift.get(meta.shift_id) : undefined,
+      shift_crews: meta?.shift_id ? crewSummaryByShift.get(meta.shift_id) : undefined,
       shift_invoice_ready: ownerId
         ? personShiftInvoiceReady({
             userId: ownerId,
@@ -683,55 +711,65 @@ export async function getPaymentProfiles(ids: string[]): Promise<PaymentProfile[
   }));
 }
 
-export async function getShiftCarInvoices(
-  shiftId: string,
-  carPosition: string,
-): Promise<{ invoices: InvoiceListItem[]; ready: boolean; blocks: ShiftCarBlock[]; error: string | null }> {
-  const empty = { invoices: [], ready: false, blocks: [] };
+export type ShiftCrewInvoice = {
+  invoices: InvoiceListItem[];
+  crew: ShiftCrew | null;
+  names: string[];
+  ready: boolean;
+  blocks: ShiftCarBlock[];
+  error: string | null;
+};
+
+/** One crew’s shift invoice: the legs those people did together, in whichever car. */
+export async function getShiftCrewInvoices(shiftId: string, crewKey: string): Promise<ShiftCrewInvoice> {
+  const empty = { invoices: [], crew: null, names: [], ready: false, blocks: [] };
   try {
-    if (carPosition !== CarPosition.Lead && carPosition !== CarPosition.Rear) {
-      return { ...empty, error: "Shift invoice is for one car (lead or rear)." };
-    }
     const { supabase } = await requireAdmin();
-    const { data: trips, error: tripError } = await supabase.from("trips").select("id, leg, job_date").eq("shift_id", shiftId);
+    const { data: trips, error: tripError } = await supabase
+      .from("trips")
+      .select("id, shift_id, leg, job_date")
+      .eq("shift_id", shiftId);
     if (tripError) return { ...empty, error: tripError.message };
     const tripIds = (trips ?? []).map((t) => t.id);
     if (tripIds.length === 0) return { ...empty, error: "Shift not found." };
-    const [{ data, error }, { data: cars }] = await Promise.all([
+    const [{ data, error }, { data: cars }, { data: asgs }] = await Promise.all([
       supabase.from("invoices").select(invoiceSelect).in("trip_id", tripIds).is("backlog_dismissed_at", null),
-      supabase.from("trip_cars").select("trip_id, position, assignments(status)").in("trip_id", tripIds).eq("position", carPosition),
+      supabase.from("trip_cars").select("id, trip_id, position").in("trip_id", tripIds),
+      supabase.from("assignments").select("id, trip_id, car_id, user_id, trip_role, status").in("trip_id", tripIds),
     ]);
     if (error) return { ...empty, error: error.message };
-    const onCar = (await hydrateInvoices(supabase, data ?? [])).filter(
-      (i) => i.car_position === carPosition && i.origin === InvoiceOrigin.Staff && i.assignment_id,
+    const crew = crewsOfShift(shiftId, { trips: trips ?? [], cars: cars ?? [], assignments: asgs ?? [] }).find(
+      (c) => c.key === crewKey,
+    );
+    if (!crew) return { ...empty, error: "This crew is not on the shift." };
+    const carOfAssignment = Object.fromEntries((asgs ?? []).map((a) => [a.id, a.car_id]));
+    const crewCars = new Set(crew.legs.map((l) => l.carId));
+    const inCrew = (await hydrateInvoices(supabase, data ?? [])).filter(
+      (i) =>
+        i.origin === InvoiceOrigin.Staff &&
+        i.assignment_id &&
+        crewCars.has(carOfAssignment[i.assignment_id]) &&
+        i.owner_id &&
+        crew.memberIds.includes(i.owner_id),
     );
     const blocks = shiftCarInvoiceBlocks(
-      carLegSeats({
-        trips: trips ?? [],
-        carPosition,
-        carOnTrip: (tripId) =>
-          (cars ?? []).some(
-            (c) =>
-              c.trip_id === tripId &&
-              ((c.assignments ?? []) as { status: string }[]).some((a) =>
-                assignmentOccupiesSeat(a.status as (typeof AssignmentStatus)[keyof typeof AssignmentStatus]),
-              ),
-          ),
-        seatsOnTrip: (tripId) => onCar.filter((i) => i.trip_id === tripId),
-        toSeat: (inv) => seatFromRow(inv, reportHours(invoiceTiming(inv))),
-      }),
-    );
-    const invoices = onCar.filter((i) => !i.files_separately);
-    const owners = [...new Set(invoices.map((i) => i.owner_id).filter((id): id is string => Boolean(id)))];
-    const ready =
-      blocks.length === 0 &&
-      owners.length > 0 &&
-      owners.every((id) => invoices.some((i) => i.owner_id === id && i.shift_invoice_ready === true));
-    return {
-      invoices: invoices.sort((a, b) =>
-        compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
+      crewLegSeats(
+        crew,
+        (carId) => inCrew.filter((i) => i.assignment_id && carOfAssignment[i.assignment_id] === carId),
+        (inv) => seatFromRow(inv, reportHours(invoiceTiming(inv))),
       ),
-      ready,
+    );
+    const invoices = inCrew
+      .filter((i) => !i.files_separately)
+      .sort((a, b) =>
+        compareShiftLegOrder({ jobDate: a.job_date, leg: a.trip_leg }, { jobDate: b.job_date, leg: b.trip_leg }),
+      );
+    const nameById = Object.fromEntries(invoices.map((i) => [i.owner_id as string, i.owner_name]));
+    return {
+      invoices,
+      crew,
+      names: crewNames(crew, nameById),
+      ready: blocks.length === 0 && crewHasShiftInvoice(crew) && invoices.length > 0,
       blocks,
       error: null,
     };
@@ -872,15 +910,15 @@ export async function markInvoiceExported(
   }
 }
 
-export async function markShiftCarExported(
+export async function markShiftCrewExported(
   shiftId: string,
-  carPosition: string,
+  crewKey: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { supabase, user } = await requireAdmin();
-  const { invoices, ready, error } = await getShiftCarInvoices(shiftId, carPosition);
+  const { invoices, ready, error } = await getShiftCrewInvoices(shiftId, crewKey);
   if (error) return { ok: false, error };
   if (!ready) {
-    return { ok: false, error: "Waiting for remaining legs on this shift. Accept those reports, or retract someone from later legs if they dropped out." };
+    return { ok: false, error: "Waiting for remaining legs for this crew. Accept those reports, or retract someone from later legs if they dropped out." };
   }
   const exportable = invoices.filter((i) => i.status === InvoiceStatus.Accepted || i.status === InvoiceStatus.Exported);
   if (exportable.length === 0) {

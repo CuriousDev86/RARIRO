@@ -607,14 +607,6 @@ export function carSeatLabel(position: string | null | undefined): string {
   return "Car";
 }
 
-export function uniqueCarPositions<T extends { car_position?: string | null }>(invoices: T[]): CarPosition[] {
-  const found = new Set<CarPosition>();
-  for (const i of invoices) {
-    if (i.car_position === CarPosition.Lead || i.car_position === CarPosition.Rear) found.add(i.car_position);
-  }
-  return [CarPosition.Lead, CarPosition.Rear].filter((p) => found.has(p));
-}
-
 export function serializeForCompare(
   invoice: Pick<
     Invoice,

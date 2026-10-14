@@ -8,10 +8,9 @@ import {
   reportHours,
   reportMiles,
   shiftCarBlockNeedsAdmin,
-  uniqueCarPositions,
   type CarLegUnit,
 } from "@rariro/domain";
-import type { InvoiceListItem } from "@/app/actions/invoices";
+import type { InvoiceListItem, ShiftCrewSummary } from "@/app/actions/invoices";
 import { invoiceTiming } from "@/lib/invoice-duty";
 import { useState, type ReactNode } from "react";
 
@@ -75,6 +74,10 @@ function Folder({
   );
 }
 
+function crewLabel(crew: ShiftCrewSummary): string {
+  return `${carSeatLabel(crew.firstPosition)} · ${crew.names.map((n) => n.split(" ")[0]).join(" & ")}`;
+}
+
 export function ShiftInvoiceFolders({
   invoices,
   countNoun,
@@ -89,13 +92,11 @@ export function ShiftInvoiceFolders({
   return (
     <ul className="mt-4 space-y-3">
       {grouped.map((shift) => {
-        const multiLeg = shift.legs.length >= 2 && !shift.shiftId.startsWith("solo:");
-        const cars = multiLeg ? uniqueCarPositions(shift.invoices) : [];
-        const blocksByCar = shift.invoices[0]?.shift_car_blocks ?? {};
-        const warnings = cars.flatMap((car) =>
-          (blocksByCar[car] ?? [])
+        const crews = shift.shiftId.startsWith("solo:") ? [] : (shift.invoices[0]?.shift_crews ?? []);
+        const warnings = crews.flatMap((crew) =>
+          crew.blocks
             .filter(shiftCarBlockNeedsAdmin)
-            .map((b) => `${carSeatLabel(car)} car · ${b.message} — the shift invoice can’t be generated`),
+            .map((b) => `${crewLabel(crew)} · ${b.message} — the shift invoice can’t be generated`),
         );
         const unitCount = shift.legs.reduce((n, leg) => n + groupCarLegs(leg.invoices).length, 0);
         return (
@@ -106,25 +107,21 @@ export function ShiftInvoiceFolders({
             detail={shift.totalsLabel || undefined}
             warnings={warnings}
             extra={
-              cars.length === 0 ? null : (
+              crews.length === 0 ? null : (
                 <div className="flex flex-wrap gap-2">
-                  {cars.map((car) => {
-                    const onCar = shift.invoices.filter((inv) => inv.car_position === car);
-                    const owners = [...new Set(onCar.map((inv) => inv.ownerKey))];
-                    const ready =
-                      (blocksByCar[car] ?? []).length === 0 &&
-                      owners.every((id) => onCar.some((inv) => inv.ownerKey === id && inv.shiftInvoiceReady));
+                  {crews.map((crew) => {
+                    const ready = crew.blocks.length === 0;
                     return (
                       <a
-                        key={car}
+                        key={crew.key}
                         className={
                           ready
                             ? "rounded-lg bg-[#c44b3c] px-3 py-2 text-sm font-medium text-white"
                             : "rounded-lg border border-[#243041] px-3 py-2 text-sm"
                         }
-                        href={`/exports/shift/${shift.shiftId}/${car}`}
+                        href={`/exports/shift/${shift.shiftId}/${crew.key}`}
                       >
-                        {ready ? "Shift invoice" : "Waiting for remaining legs"} — {carSeatLabel(car)}
+                        {ready ? "Shift invoice" : "Waiting for remaining legs"} — {crewLabel(crew)}
                       </a>
                     );
                   })}

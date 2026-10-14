@@ -1,6 +1,6 @@
 "use client";
 
-import { markInvoiceExported, markInvoicesExported, markShiftCarExported } from "@/app/actions/invoices";
+import { markInvoiceExported, markInvoicesExported, markShiftCrewExported } from "@/app/actions/invoices";
 import { printInvoicePdf } from "@/lib/save-invoice-pdf";
 import { useState } from "react";
 
@@ -8,7 +8,7 @@ export function PrintActions({
   invoiceId,
   invoiceIds,
   shiftId,
-  carPosition,
+  crewKey,
   ready = true,
   waitingNote,
   blocks = [],
@@ -18,7 +18,8 @@ export function PrintActions({
   /** Joint car report: both seats are marked exported together. */
   invoiceIds?: string[];
   shiftId?: string;
-  carPosition?: string | null;
+  /** Shift invoice: the crew whose legs are on it. */
+  crewKey?: string;
   ready?: boolean;
   waitingNote?: string;
   /** Why it cannot print yet. Shown here on screen only — never printed. */
@@ -27,7 +28,7 @@ export function PrintActions({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const shift = Boolean(shiftId && carPosition);
+  const shift = Boolean(shiftId && crewKey);
 
   return (
     <div className="print:hidden mb-6">
@@ -58,7 +59,7 @@ export function PrintActions({
               const title = fileTitle?.trim() || "invoice";
               try {
                 const result = shift
-                  ? await markShiftCarExported(shiftId as string, carPosition as string)
+                  ? await markShiftCrewExported(shiftId as string, crewKey as string)
                   : invoiceIds?.length
                     ? await markInvoicesExported(invoiceIds)
                     : await markInvoiceExported(invoiceId as string);

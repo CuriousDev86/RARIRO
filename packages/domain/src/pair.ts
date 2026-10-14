@@ -11,7 +11,7 @@
  * review alone and prints as its own PDF, never inside the joint invoice.
  */
 
-import { compareShiftLegOrder } from "./trip";
+import { assignmentOccupiesSeat, compareShiftLegOrder, type AssignmentStatus } from "./trip";
 import {
   eventOccurredAt,
   hoursFromEvents,
@@ -137,6 +137,8 @@ export type CarLegSeats = {
   leg: number | null;
   driver: PairSeat | null;
   passenger: PairSeat | null;
+  /** Someone sat in the passenger seat, so a passenger report is due. */
+  passengerExpected?: boolean;
 };
 
 function seatCleared(seat: Pick<PairSeat, "status">): boolean {
@@ -165,6 +167,10 @@ export function shiftCarInvoiceBlocks(legs: CarLegSeats[]): ShiftCarBlock[] {
     const seats = [leg.driver, leg.passenger].filter((s): s is PairSeat => s != null);
     if (!leg.driver) {
       blocks.push({ kind: "no_driver", message: `${name}: no driver report` });
+      continue;
+    }
+    if (leg.passengerExpected && !leg.passenger) {
+      blocks.push({ kind: "pending", message: `${name}: no passenger report yet` });
       continue;
     }
     const separate = seats.find((s) => s.filesSeparately);
@@ -245,4 +251,74 @@ export function groupCarLegs<T extends CarLegMember>(invoices: T[]): CarLegUnit<
     unit.joint = unit.driver != null && unit.passenger != null && !unit.key.startsWith("solo:");
   }
   return units;
+}
+
+export type ShiftCrewLeg = {
+  tripId: string;
+  carId: string;
+  position: string;
+  leg: number;
+  jobDate: string | null;
+  driverId: string | null;
+  passengerId: string | null;
+};
+
+/**
+ * The same people in one car across a shift. Named after the car they started
+ * in; each leg keeps the car (lead or rear) they were in on that leg.
+ */
+export type ShiftCrew = {
+  key: string;
+  firstPosition: string;
+  memberIds: string[];
+  legs: ShiftCrewLeg[];
+};
+
+export function shiftCrewKey(memberIds: string[]): string {
+  return [...new Set(memberIds)].sort().join("_");
+}
+
+export function shiftCrews(params: {
+  trips: { id: string; leg: number; jobDate: string | null }[];
+  cars: { id: string; tripId: string; position: string }[];
+  assignments: { tripId: string; carId: string; userId: string; role: string; status: string }[];
+}): ShiftCrew[] {
+  const byKey = new Map<string, ShiftCrew>();
+  const trips = [...params.trips].sort((a, b) =>
+    compareShiftLegOrder({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg }),
+  );
+  for (const trip of trips) {
+    for (const car of params.cars.filter((c) => c.tripId === trip.id)) {
+      const seated = params.assignments.filter(
+        (a) => a.carId === car.id && assignmentOccupiesSeat(a.status as AssignmentStatus),
+      );
+      if (seated.length === 0) continue;
+      const memberIds = [...new Set(seated.map((a) => a.userId))].sort();
+      const key = shiftCrewKey(memberIds);
+      const crew = byKey.get(key) ?? { key, firstPosition: car.position, memberIds, legs: [] };
+      crew.legs.push({
+        tripId: trip.id,
+        carId: car.id,
+        position: car.position,
+        leg: trip.leg,
+        jobDate: trip.jobDate,
+        driverId: seated.find((a) => a.role === TripRole.Driver)?.userId ?? null,
+        passengerId: seated.find((a) => a.role === TripRole.Passenger)?.userId ?? null,
+      });
+      byKey.set(key, crew);
+    }
+  }
+  return [...byKey.values()].sort((a, b) => {
+    const first = compareShiftLegOrder(
+      { jobDate: a.legs[0]?.jobDate, leg: a.legs[0]?.leg },
+      { jobDate: b.legs[0]?.jobDate, leg: b.legs[0]?.leg },
+    );
+    if (first !== 0) return first;
+    return a.firstPosition === b.firstPosition ? 0 : a.firstPosition === "lead" ? -1 : 1;
+  });
+}
+
+/** A shift invoice needs the same crew on two or more legs; otherwise the leg’s joint PDF is the invoice. */
+export function crewHasShiftInvoice(crew: Pick<ShiftCrew, "legs">): boolean {
+  return crew.legs.length >= 2;
 }
