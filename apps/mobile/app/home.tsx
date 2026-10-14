@@ -1,4 +1,11 @@
-import { AssignmentStatus, LiveOrigin, compareJobThenLeg, formatJobDate, tripCrewReadyToStart } from "@rariro/domain";
+import {
+  AssignmentStatus,
+  LiveOrigin,
+  compareJobThenLeg,
+  formatJobDate,
+  invoiceBadgeStatus,
+  tripCrewReadyToStart,
+} from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -77,9 +84,11 @@ export default function HomeScreen() {
     const tripById = Object.fromEntries((tripRows ?? []).map((t) => [t.id, t]));
     const ids = list.map((r) => r.id);
     const { data: invoices } = ids.length
-      ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
-      : { data: [] as { assignment_id: string; status: string }[] };
-    let invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
+      ? await supabase.from("invoices").select("assignment_id, status, ready_at").eq("owner_id", session.session.user.id).in("assignment_id", ids)
+      : { data: [] as { assignment_id: string; status: string; ready_at: string | null }[] };
+    let invoiceByAsg = Object.fromEntries(
+      (invoices ?? []).map((i) => [i.assignment_id, invoiceBadgeStatus(i.status, i.ready_at)]),
+    );
     setUnreadNotices(await countUnreadNotices(uid));
     const tripCrewIds = [...new Set(list.map((r) => r.trip_id))];
     const { data: crew } = tripCrewIds.length

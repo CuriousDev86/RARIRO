@@ -5,6 +5,7 @@ import {
   canDismissBacklogInvoice,
   compareJobThenLeg,
   formatJobDate,
+  invoiceBadgeStatus,
 } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
@@ -25,6 +26,7 @@ type Item = {
   title: string | null;
   returnReason: string | null;
   status: string;
+  readyAt: string | null;
 };
 
 export default function BacklogScreen() {
@@ -40,7 +42,7 @@ export default function BacklogScreen() {
     }
     const { data: invoices, error: qError } = await supabase
       .from("invoices")
-      .select("id, assignment_id, trip_reference, route, job_date, trip_leg, title, return_reason, status, backlog_dismissed_at")
+      .select("id, assignment_id, trip_reference, route, job_date, trip_leg, title, return_reason, status, ready_at, backlog_dismissed_at")
       .eq("owner_id", session.session.user.id)
       .in("status", [InvoiceStatus.Draft, InvoiceStatus.Returned])
       .is("backlog_dismissed_at", null);
@@ -72,6 +74,7 @@ export default function BacklogScreen() {
           title: i.title,
           returnReason: i.return_reason,
           status: i.status,
+          readyAt: i.ready_at,
         }))
         .sort((a, b) => compareJobThenLeg({ jobDate: a.jobDate, leg: a.leg }, { jobDate: b.jobDate, leg: b.leg })),
     );
@@ -149,7 +152,7 @@ export default function BacklogScreen() {
         <View key={item.invoiceId} style={ui.card}>
           <View style={ui.badgeRow}>
             <StatusBadge status={item.assignmentStatus} />
-            <InvoiceStatusBadge status={item.status} />
+            <InvoiceStatusBadge status={invoiceBadgeStatus(item.status, item.readyAt)} />
           </View>
           <Text style={ui.kicker}>
             {formatJobDate(item.jobDate)} · Leg {item.leg || "—"}
@@ -162,9 +165,11 @@ export default function BacklogScreen() {
               <Text style={ui.buttonText}>Open report</Text>
             </Pressable>
           </Link>
-          <Pressable style={ui.secondary} onPress={() => dismiss(item)}>
-            <Text style={ui.secondaryText}>Dismiss</Text>
-          </Pressable>
+          {item.readyAt ? null : (
+            <Pressable style={ui.secondary} onPress={() => dismiss(item)}>
+              <Text style={ui.secondaryText}>Dismiss</Text>
+            </Pressable>
+          )}
         </View>
       ))}
       <Link href="/custom" asChild>

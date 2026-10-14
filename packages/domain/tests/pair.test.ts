@@ -107,6 +107,13 @@ describe("driver and passenger send together", () => {
     expect(canMarkReady(passenger(), seat({ status: InvoiceStatus.InReview }))).toEqual({ ok: true, sendNow: true });
   });
 
+  it("joins a partner sent before Ready existed, who has no stored hours", () => {
+    expect(canMarkReady(passenger({ hours: 7 }), seat({ status: InvoiceStatus.InReview, hours: null }))).toEqual({
+      ok: true,
+      sendNow: true,
+    });
+  });
+
   it("will not mark ready twice or after sending", () => {
     expect(canMarkReady(seat({ readyAt: "2026-10-13T22:00:00Z" }), passenger()).ok).toBe(false);
     expect(canMarkReady(seat({ status: InvoiceStatus.InReview }), passenger()).ok).toBe(false);

@@ -106,7 +106,8 @@ export function canMarkReady(mine: PairSeat, partner: PairSeat | null): ReadyChe
   if (mine.readyAt) return { ok: false, reason: "You are already ready. Retract to make changes." };
   if (!partner || !seatsArePaired(mine, partner)) return { ok: true, sendNow: true };
   if (!seatIsReady(partner) && !seatIsSent(partner)) return { ok: true, sendNow: false };
-  if (!hoursMatch(mine.hours, partner.hours)) {
+  // A report sent before Ready existed has no stored hours; the database lets it through too.
+  if (partner.hours != null && !hoursMatch(mine.hours, partner.hours)) {
     const theirs = roleName(partner.role);
     return {
       ok: false,
@@ -129,6 +130,11 @@ export function pairSeatState(mine: PairSeat, partner: PairSeat | null): PairSea
   if (mine.status === InvoiceStatus.Returned) return "returned";
   if (partner && seatsArePaired(mine, partner) && seatIsReady(partner)) return "partner_ready";
   return "draft";
+}
+
+/** Badge key for report lists: a ready seat shows as waiting, not as a plain draft. */
+export function invoiceBadgeStatus(status: string, readyAt: string | null | undefined): string {
+  return readyAt && (status === InvoiceStatus.Draft || status === InvoiceStatus.Returned) ? "ready" : status;
 }
 
 export type CarLegSeats = {

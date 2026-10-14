@@ -2,26 +2,33 @@ import {
   AccountRole,
   InvoiceStatus,
   TripRole,
+  canMarkReady,
   canOfferCopySavedJourney,
   canSubmitForReview,
   combineEventDateTime,
   compareShiftLegOrder,
   displayInvoiceTitle,
   formatJobDate,
-  hoursFromEvents,
   stayOutPaidUntilOccurredAt,
+  invoiceBadgeStatus,
   invoiceFillGuide,
   isFinishTaskEvent,
   isHomeBaseEvent,
-  pickVisibleTransitEvents,
   normalizeTransitLabel,
+  pairSeatState,
+  reportHours,
+  reportMiles,
+  reportVisibleEvents,
+  seatIsReady,
+  seatIsSent,
+  seatsArePaired,
   shouldWarnCarLayoutChange,
   carLayoutChangeNotice,
-  milesFromEvents,
   timePay,
   serializeForCompare,
   splitOccurredAt,
   type Invoice,
+  type PairSeat,
 } from "@rariro/domain";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -73,6 +80,40 @@ function parsePoundAmount(value: string): number {
 function allowPoundDraft(value: string): boolean {
   const cleaned = value.replace(/^£/, "").replace(/,/g, "");
   return cleaned === "" || /^\d*\.?\d{0,2}$/.test(cleaned);
+}
+
+type PairPartner = PairSeat & { name: string | null };
+
+function parseJson<T>(value: unknown): T | null {
+  if (value == null) return null;
+  return (typeof value === "string" ? JSON.parse(value) : value) as T;
+}
+
+async function loadPairPartner(invoiceId: string): Promise<PairPartner | null> {
+  const { data, error } = await supabase.rpc("invoice_pair_state", { p_invoice: invoiceId });
+  if (error) return null;
+  const p = parseJson<{ partner: Record<string, unknown> | null }>(data)?.partner;
+  if (!p) return null;
+  return {
+    role: String(p.role ?? ""),
+    status: p.status as PairSeat["status"],
+    readyAt: (p.ready_at as string | null) ?? null,
+    filesSeparately: p.files_separately === true,
+    hours: p.hours != null ? Number(p.hours) : null,
+    name: (p.name as string | null) ?? null,
+  };
+}
+
+function roleWord(role: string): string {
+  return role === TripRole.Driver ? "driver" : "passenger";
+}
+
+function partnerLine(partner: PairPartner): string {
+  const who = `${partner.role === TripRole.Driver ? "Driver" : "Passenger"}${partner.name ? ` (${partner.name})` : ""}`;
+  if (partner.filesSeparately) return `${who}: filing separately`;
+  if (seatIsSent(partner)) return `${who}: sent for review`;
+  if (seatIsReady(partner)) return `${who}: ready${partner.hours != null ? ` · ${partner.hours} hours` : ""}`;
+  return `${who}: still filling in`;
 }
 
 function snapshotString(value: unknown): string | null {
@@ -162,6 +203,10 @@ export default function InvoiceScreen() {
   const [savedDraft, setSavedDraft] = useState(false);
   const [paidUntilOccurredAt, setPaidUntilOccurredAt] = useState<string | null>(null);
   const [driverCopyable, setDriverCopyable] = useState(false);
+  const [driverReady, setDriverReady] = useState(false);
+  const [readyAt, setReadyAt] = useState<string | null>(null);
+  const [filesSeparately, setFilesSeparately] = useState(false);
+  const [partner, setPartner] = useState<PairPartner | null>(null);
 
   const load = useCallback(async () => {
     const { data: session } = await supabase.auth.getSession();
@@ -177,7 +222,7 @@ export default function InvoiceScreen() {
     if (asgRow?.status) setAssignmentStatus(asgRow.status);
 
     const invoiceSelect =
-      "id, assignment_id, trip_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate";
+      "id, assignment_id, trip_id, status, owner_role, no_expenses, trip_reference, owner_name, counterpart_name, job_date, title, route, trip_leg, hourly_rate, ready_at, files_separately";
     const { data: byAssignment, error: byAsgError } = await supabase
       .from("invoices")
       .select(invoiceSelect)
@@ -213,18 +258,19 @@ export default function InvoiceScreen() {
     setLinkedAssignmentId(invoice.assignment_id);
     setStatus(invoice.status);
     setOwnerRole(invoice.owner_role);
+    setReadyAt(invoice.ready_at ?? null);
+    setFilesSeparately(invoice.files_separately === true);
+    setPartner(invoice.assignment_id ? await loadPairPartner(invoice.id) : null);
     if (invoice.owner_role === TripRole.Passenger && invoice.assignment_id) {
       const { data: copyState, error: copyStateError } = await supabase.rpc("driver_journey_copy_state", {
         p_from_invoice: invoice.id,
       });
-      if (copyStateError || copyState == null) {
-        setDriverCopyable(true);
-      } else {
-        const parsed = (typeof copyState === "string" ? JSON.parse(copyState) : copyState) as { copyable?: boolean };
-        setDriverCopyable(parsed.copyable === true);
-      }
+      const parsed = copyStateError ? null : parseJson<{ copyable?: boolean; driver_ready?: boolean }>(copyState);
+      setDriverCopyable(parsed ? parsed.copyable === true : true);
+      setDriverReady(parsed?.driver_ready === true);
     } else {
       setDriverCopyable(false);
+      setDriverReady(false);
     }
     setNoExpenses(invoice.no_expenses);
     const { data: liveProfile } = await supabase.from("profiles").select("full_name").eq("id", uid).maybeSingle();
@@ -412,7 +458,7 @@ export default function InvoiceScreen() {
   loadRef.current = load;
 
   useEffect(() => {
-    if (!tripId) return;
+    if (!tripId || readyAt) return;
     if (status !== InvoiceStatus.Draft && status !== InvoiceStatus.Returned) return;
     const asg = Array.isArray(assignmentId) ? assignmentId[0] : assignmentId;
 
@@ -476,7 +522,34 @@ export default function InvoiceScreen() {
       clearInterval(timer);
       sub.remove();
     };
-  }, [tripId, status, assignmentId, invoiceId]);
+  }, [tripId, status, assignmentId, invoiceId, readyAt]);
+
+  const refreshPair = useCallback(async () => {
+    if (!invoiceId) return;
+    const { data: mine } = await supabase
+      .from("invoices")
+      .select("status, ready_at, files_separately")
+      .eq("id", invoiceId)
+      .maybeSingle();
+    if (!mine) return;
+    setStatus(mine.status);
+    setReadyAt(mine.ready_at ?? null);
+    setFilesSeparately(mine.files_separately === true);
+    setPartner(linkedAssignmentId ? await loadPairPartner(invoiceId) : null);
+  }, [invoiceId, linkedAssignmentId]);
+
+  useEffect(() => {
+    if (!invoiceId || !linkedAssignmentId) return;
+    if (status !== InvoiceStatus.Draft && status !== InvoiceStatus.Returned) return;
+    const timer = setInterval(() => void refreshPair(), 8000);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void refreshPair();
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [invoiceId, linkedAssignmentId, status, refreshPair]);
 
   async function saveDraft() {
     if (!invoiceId) return;
@@ -511,7 +584,7 @@ export default function InvoiceScreen() {
 
   async function saveToDriver() {
     if (!invoiceId) return;
-    const gate = canOfferCopySavedJourney(savedDraft, { driverCopyable });
+    const gate = canOfferCopySavedJourney(savedDraft, { driverCopyable, driverReady });
     if (!gate.ok) {
       setMessageOk(false);
       setMessage(gate.reason);
@@ -529,13 +602,58 @@ export default function InvoiceScreen() {
   }
 
   function confirmSubmit() {
+    const waits = readyCheck.ok && !readyCheck.sendNow;
+    const partnerWord = partner ? roleWord(partner.role) : "crewmate";
     Alert.alert(
       "Check this report",
-      `Check the journey details and the invoice title before sending to admin.\n\nTitle:\n${title.trim()}`,
+      waits
+        ? `Check the journey details and the invoice title.\n\nYour report locks and goes to admin together with the ${partnerWord}’s once they are ready too. You can retract until then.\n\nTitle:\n${title.trim()}`
+        : `Check the journey details and the invoice title before sending to admin.\n\nTitle:\n${title.trim()}`,
       [
         { text: "Go back" },
-        { text: "Send for review", onPress: () => void submit() },
+        { text: waits ? "Ready" : "Send for review", onPress: () => void submit() },
       ],
+    );
+  }
+
+  async function retractReady() {
+    if (!invoiceId) return;
+    setBusy(true);
+    setMessage(null);
+    const { error } = await supabase.rpc("retract_invoice_ready", { p_invoice: invoiceId });
+    setBusy(false);
+    setMessageOk(!error);
+    if (error) {
+      setMessage(error.message);
+      return;
+    }
+    await refreshPair();
+    setMessage("Retracted. You can edit your report again, then press Ready.");
+  }
+
+  async function changeFilesSeparately(next: boolean) {
+    if (!invoiceId) return;
+    setBusy(true);
+    setMessage(null);
+    const persistError = next ? await persistAll() : null;
+    if (persistError) {
+      setBusy(false);
+      setMessageOk(false);
+      setMessage(persistError);
+      return;
+    }
+    const { error } = await supabase.rpc("set_invoice_files_separately", { p_invoice: invoiceId, p_separately: next });
+    setBusy(false);
+    setMessageOk(!error);
+    if (error) {
+      setMessage(error.message);
+      return;
+    }
+    await refreshPair();
+    setMessage(
+      next
+        ? "You are filing separately. Your report goes to admin on its own and prints as its own PDF."
+        : "You are filing with your crewmate again. Both reports go to admin together.",
     );
   }
 
@@ -617,29 +735,48 @@ export default function InvoiceScreen() {
       setMessage(check.reason);
       return;
     }
+    const latestPartner = linkedAssignmentId ? await loadPairPartner(invoiceId) : null;
+    setPartner(latestPartner);
+    const pairCheck = canMarkReady({ ...mySeat, status: invoice.status as PairSeat["status"] }, latestPartner);
+    if (!pairCheck.ok) {
+      setBusy(false);
+      setMessageOk(false);
+      setMessage(pairCheck.reason);
+      return;
+    }
     const { data: rateRow } = await supabase.from("profiles").select("hourly_rate").eq("id", session.session.user.id).maybeSingle();
     const rate = rateRow?.hourly_rate != null ? Number(rateRow.hourly_rate) : hourlyRate;
     mapped.hourlyRate = rate;
     const snapshot = JSON.parse(serializeForCompare(mapped)) as Record<string, unknown>;
-    const { data: updated, error } = await supabase
+    const { error: saveError } = await supabase
       .from("invoices")
-      .update({
-        no_expenses: noExpenses,
-        title: title.trim(),
-        status: InvoiceStatus.InReview,
-        last_submitted_snapshot: snapshot,
-      })
-      .eq("id", invoiceId)
-      .select("id, status")
-      .maybeSingle();
-    setBusy(false);
-    if (error || !updated) {
+      .update({ no_expenses: noExpenses, title: title.trim() })
+      .eq("id", invoiceId);
+    if (saveError) {
+      setBusy(false);
       setMessageOk(false);
-      setMessage(error?.message ?? "Could not send for review. Try again.");
+      setMessage(saveError.message);
       return;
     }
-    setStatus(InvoiceStatus.InReview);
+    const { data: result, error } = await supabase.rpc("mark_invoice_ready", {
+      p_invoice: invoiceId,
+      p_hours: hours,
+      p_snapshot: snapshot,
+    });
+    setBusy(false);
+    if (error) {
+      setMessageOk(false);
+      setMessage(error.message);
+      return;
+    }
+    await refreshPair();
     setMessageOk(true);
+    if (parseJson<{ state?: string }>(result)?.state === "waiting") {
+      setMessage(
+        `You are ready. Your report is locked and goes to admin when the ${latestPartner ? roleWord(latestPartner.role) : "crewmate"} is ready too. Retract if you need to change something.`,
+      );
+      return;
+    }
     setMessage(
       linkedAssignmentId
         ? "Sent for review. It is now on the admin Invoices page. When you are finished on site, Complete trip from Your trips."
@@ -647,23 +784,33 @@ export default function InvoiceScreen() {
     );
   }
 
-  const editable = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
+  const unsent = status === InvoiceStatus.Draft || status === InvoiceStatus.Returned;
+  const editable = unsent && !readyAt;
   const isPassenger = ownerRole === TripRole.Passenger;
-  const visibleEvents = pickVisibleTransitEvents(
-    events,
-    includeHomeBase,
-    { firstMovement },
-    (e) => Boolean(e.occurred_time) || e.odometer != null,
-  );
-  const hours = hoursFromEvents(
-    visibleEvents.map((e) => {
+  const timing = {
+    events: events.map((e) => {
       const stamp = combineEventDateTime(e.occurred_date, e.occurred_time, jobDate);
-      return { occurredAt: stamp.ok ? stamp.iso : null };
+      return { ...e, occurredAt: stamp.ok ? stamp.iso : null };
     }),
-    includeHomeBase ? null : paidUntilOccurredAt,
-  );
-  const miles = milesFromEvents(visibleEvents.map((e) => ({ odometer: e.odometer })));
+    includeHomeBase,
+    firstMovement,
+    paidUntilOccurredAt,
+  };
+  const visibleEvents = reportVisibleEvents(timing);
+  const hours = reportHours(timing);
+  const miles = reportMiles(timing);
   const pay = timePay(hours, hourlyRate);
+  const mySeat: PairSeat = {
+    role: ownerRole,
+    status: status as PairSeat["status"],
+    readyAt,
+    filesSeparately,
+    hours,
+  };
+  const readyCheck = canMarkReady(mySeat, partner);
+  const seatState = pairSeatState(mySeat, partner);
+  const paired = seatsArePaired(mySeat, partner);
+  const partnerWord = partner ? roleWord(partner.role) : "crewmate";
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -676,7 +823,7 @@ export default function InvoiceScreen() {
         DD:MM:YY. Time is HH:MM.
       </Text>
       <View style={{ marginBottom: 12 }}>
-        <InvoiceStatusBadge status={status} />
+        <InvoiceStatusBadge status={invoiceBadgeStatus(status, readyAt)} />
       </View>
       <Text style={ui.fieldLabel}>Invoice title</Text>
       <TextInput
@@ -878,7 +1025,9 @@ export default function InvoiceScreen() {
                     : "Copy saved times to the driver’s report"}
                 </Text>
               </Pressable>
-              {!driverCopyable ? (
+              {driverReady ? (
+                <Text style={ui.sub}>The driver has marked their report ready. Copy opens again if they retract.</Text>
+              ) : !driverCopyable ? (
                 <Text style={ui.sub}>The driver has already sent their report. Copy cannot change it.</Text>
               ) : !savedDraft ? (
                 <Text style={ui.sub}>
@@ -887,10 +1036,50 @@ export default function InvoiceScreen() {
               ) : null}
             </>
           ) : null}
+          {!readyCheck.ok ? <Text style={ui.error}>{readyCheck.reason}</Text> : null}
           <Pressable style={ui.button} onPress={confirmSubmit} disabled={busy}>
-            <Text style={ui.buttonText}>Submit for review</Text>
+            <Text style={ui.buttonText}>
+              {seatState === "partner_ready"
+                ? "Ready — send both reports"
+                : readyCheck.ok && !readyCheck.sendNow
+                  ? "Ready"
+                  : "Send for review"}
+            </Text>
           </Pressable>
         </>
+      ) : null}
+      {unsent && readyAt ? (
+        <View style={ui.card}>
+          <Text style={[ui.cardTitle, { marginTop: 0 }]}>You are ready</Text>
+          <Text style={ui.sub}>
+            Your report is locked. It goes to admin with the {partnerWord}’s report as soon as they press Ready.
+            Retract if you need to change times or add an expense.
+          </Text>
+          <Pressable style={ui.secondary} onPress={() => void retractReady()} disabled={busy}>
+            <Text style={ui.secondaryText}>{busy ? "Working…" : "Retract"}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {unsent && (partner || filesSeparately) ? (
+        <View style={ui.card}>
+          {partner ? <Text style={ui.sub}>{partnerLine(partner)}</Text> : null}
+          {paired && seatState === "partner_ready" ? (
+            <Text style={ui.sub}>Press Ready to send both reports to admin together.</Text>
+          ) : null}
+          <View style={styles.row}>
+            <Text style={ui.sub}>File separately</Text>
+            <Switch
+              value={filesSeparately}
+              disabled={busy || readyAt != null}
+              onValueChange={(value) => void changeFilesSeparately(value)}
+            />
+          </View>
+          <Text style={ui.sub}>
+            {filesSeparately
+              ? "Your report goes to admin on its own and prints as its own PDF."
+              : `Only use this if your hours differ from the ${partnerWord}’s. Your report then goes to admin on its own.`}
+          </Text>
+        </View>
       ) : null}
       {assignmentStatus === "completed" && status === InvoiceStatus.Returned ? (
         <Text style={ui.sub}>This job is complete. Finish the returned report here, then resubmit.</Text>

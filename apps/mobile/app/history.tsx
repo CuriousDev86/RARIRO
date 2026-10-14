@@ -4,6 +4,7 @@ import {
   PAST_JOB_ASSIGNMENT_STATUSES,
   formatJobDate,
   groupFieldPastJobs,
+  invoiceBadgeStatus,
 } from "@rariro/domain";
 import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
@@ -58,7 +59,8 @@ function PastJobCard({ row, nested }: { row: Row; nested?: boolean }) {
         <Link href={`/invoice/${row.openId}`} asChild>
           <Pressable style={ui.button}>
             <Text style={ui.buttonText}>
-              {row.invoiceStatus === "returned" || row.invoiceStatus === "draft" ? "Open report" : "View report"}
+              {row.invoiceStatus === "returned" || row.invoiceStatus === "draft" || row.invoiceStatus === "ready"
+                ? "Open report" : "View report"}
             </Text>
           </Pressable>
         </Link>
@@ -122,9 +124,11 @@ export default function HistoryScreen() {
     );
     const ids = list.map((r) => r.id);
     const { data: invoices } = ids.length
-      ? await supabase.from("invoices").select("assignment_id, status").eq("owner_id", session.session.user.id).in("assignment_id", ids)
-      : { data: [] as { assignment_id: string; status: string }[] };
-    const invoiceByAsg = Object.fromEntries((invoices ?? []).map((i) => [i.assignment_id, i.status]));
+      ? await supabase.from("invoices").select("assignment_id, status, ready_at").eq("owner_id", session.session.user.id).in("assignment_id", ids)
+      : { data: [] as { assignment_id: string; status: string; ready_at: string | null }[] };
+    const invoiceByAsg = Object.fromEntries(
+      (invoices ?? []).map((i) => [i.assignment_id, invoiceBadgeStatus(i.status, i.ready_at)]),
+    );
     const { data: customs } = await supabase
       .from("invoices")
       .select("id, owner_role, origin, status, job_date, trip_leg, trip_reference, route")

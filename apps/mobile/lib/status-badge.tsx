@@ -8,6 +8,7 @@ const tones: Record<string, { bg: string; fg: string; label: string }> = {
   forfeited: { bg: "#2a2f38", fg: "#8b9aab", label: "Forfeited" },
   custom: { bg: "#1c2838", fg: "#8eb4e0", label: "Custom" },
   draft: { bg: "#2a2f38", fg: "#8b9aab", label: "Draft" },
+  ready: { bg: "#2a2418", fg: "#e0c070", label: "Ready — waiting" },
   in_review: { bg: "#1c2838", fg: "#8eb4e0", label: "In review" },
   returned: { bg: "#3a1c18", fg: "#f0a090", label: "Returned — needs update" },
   accepted_invoice: { bg: "#173322", fg: "#7dcca0", label: "Accepted" },
