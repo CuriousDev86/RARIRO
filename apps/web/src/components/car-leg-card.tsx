@@ -2,7 +2,7 @@
 
 import { carSeatLabel, formatJobDate, hoursMatch, invoiceBadgeStatus, type CarLegUnit } from "@rariro/domain";
 import type { InvoiceListItem } from "@/app/actions/invoices";
-import { invoiceSeatPayment } from "@/lib/invoice-duty";
+import { awaitingNextLegStart, invoiceSeatPayment } from "@/lib/invoice-duty";
 import type { ReactNode } from "react";
 import { CarLegBody, crewLine } from "./car-leg-body";
 import { InvoiceBody } from "./invoice-body";
@@ -12,9 +12,19 @@ function unitTitle(inv: InvoiceListItem) {
   return inv.title?.trim() || `${formatJobDate(inv.job_date)} · ${inv.trip_reference ?? "No reference"}`;
 }
 
+/** Grey: the hours can’t be compared until each seat’s next leg has a start time. */
+function unitHoursPending(unit: CarLegUnit<InvoiceListItem>): string | null {
+  if (!unit.driver || !unit.passenger) return null;
+  const waiting = [unit.driver, unit.passenger].filter(awaitingNextLegStart);
+  if (waiting.length === 0) return null;
+  const names = waiting.map((i) => i.owner_name).join(" and ");
+  return `Hours run until the next start at PUP — waiting for ${names} to fill in the next leg.`;
+}
+
 /** Red on the dashboard only. Null when the hours agree or one side is unknown. */
 function unitHoursWarning(unit: CarLegUnit<InvoiceListItem>): string | null {
   if (!unit.driver || !unit.passenger) return null;
+  if (unitHoursPending(unit)) return null;
   const d = invoiceSeatPayment(unit.driver).hours;
   const p = invoiceSeatPayment(unit.passenger).hours;
   if (d == null || p == null || hoursMatch(d, p)) return null;
@@ -46,6 +56,7 @@ export function CarLegCard({
   if (!first) return null;
   const statuses = [...new Set(unit.invoices.map((i) => i.status))];
   const warning = unitHoursWarning(unit);
+  const pending = unitHoursPending(unit);
   return (
     <li className="rounded-xl border border-[#243041] bg-[#151c24]">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
@@ -74,6 +85,7 @@ export function CarLegCard({
           </p>
           {summary}
           {warning ? <p className="mt-1 text-sm text-[#c44b3c]">{warning}</p> : null}
+          {pending ? <p className="mt-1 text-sm text-[#8b9aab]">{pending}</p> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="shrink-0 rounded-lg border border-[#243041] px-3 py-2 text-sm" onClick={onToggle}>

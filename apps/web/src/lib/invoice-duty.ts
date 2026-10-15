@@ -10,6 +10,11 @@ export function invoiceTiming(inv: InvoiceListItem): ReportTiming {
   };
 }
 
+/** Stays out overnight, but the next leg’s start at PUP isn’t filled in yet, so the hours are not final. */
+export function awaitingNextLegStart(inv: InvoiceListItem): boolean {
+  return inv.include_home_base === false && !inv.paid_until_occurred_at;
+}
+
 export function invoiceSeatPayment(inv: InvoiceListItem): SeatPayment {
   const timing = invoiceTiming(inv);
   const expenses = inv.no_expenses ? 0 : inv.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);

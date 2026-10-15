@@ -40,7 +40,7 @@ import { revalidatePath } from "next/cache";
 import { AuthError, requireAdmin } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { notifyInvoiceOwner } from "@/lib/notify-invoice-owner";
-import { invoiceTiming } from "@/lib/invoice-duty";
+import { awaitingNextLegStart, invoiceTiming } from "@/lib/invoice-duty";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type InvoiceListItem = {
@@ -842,7 +842,7 @@ export async function getShiftCrewInvoices(shiftId: string, crewKey: string): Pr
       crewLegSeats(
         crew,
         (carId) => inCrew.filter((i) => i.assignment_id && carOfAssignment[i.assignment_id] === carId),
-        (inv) => seatFromRow(inv, reportHours(invoiceTiming(inv))),
+        (inv) => seatFromRow(inv, awaitingNextLegStart(inv) ? null : reportHours(invoiceTiming(inv))),
       ),
     );
     const invoices = inCrew
